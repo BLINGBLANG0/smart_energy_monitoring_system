@@ -240,6 +240,24 @@ def build_cases(
 # --------------------------------------------------------------------------- #
 
 
+def _audit_log(settings) -> AuditLog:
+    """Audit backend honoring ``configs/store.yaml`` (default: in-memory SQLite).
+
+    Set ``audit.backend: postgres`` plus ``PG_DSN`` to persist the trail in the
+    Docker Postgres instead. CI/no-DB runs are unaffected (sqlite default).
+    """
+    cfg = settings.store.audit
+    if cfg.backend == "postgres":
+        import os
+
+        io.load_env()
+        dsn = os.environ.get(cfg.dsn_env) or cfg.dsn_default
+        return AuditLog(backend="postgres", dsn=dsn)
+    if cfg.backend == "sqlite" and cfg.sqlite_path == ":memory:":
+        return AuditLog(sqlite_path=":memory:")
+    return AuditLog(backend="sqlite", sqlite_path=cfg.sqlite_path)
+
+
 def run(
     settings: Settings | None = None,
     *,
@@ -293,7 +311,7 @@ def run(
         retriever.ensure_collection()
     else:
         retriever = InMemoryRetriever(settings.store.retrieval.tau_sim)
-    audit = AuditLog(sqlite_path=":memory:")
+    audit = _audit_log(settings)
     store = MemoryStore(retriever, audit)
     if retriever.count() == 0:
         ingest_events(settings, store)  # train-only, time-causal history

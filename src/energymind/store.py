@@ -56,6 +56,13 @@ def canonical_json(obj: object) -> str:
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), default=str)
 
 
+def _hex_hash(value) -> str:
+    """Normalize a hash from SQLite (hex str) or Postgres (BYTEA bytes) to hex str."""
+    if isinstance(value, str):
+        return value
+    return bytes(value).hex()
+
+
 def _row_hash(prev_hash: str, content: dict) -> str:
     return hashlib.sha256((prev_hash + canonical_json(content)).encode()).hexdigest()
 
@@ -93,7 +100,9 @@ class AuditLog:
     def _last_hash(self) -> str:
         cur = self.conn.execute("SELECT row_hash FROM audit_event ORDER BY seq DESC LIMIT 1")
         row = cur.fetchone()
-        return row[0] if row else GENESIS_HASH
+        if not row:
+            return GENESIS_HASH
+        return _hex_hash(row[0])
 
     def append_event(
         self, actor: str, event_type: str, payload: dict, anomaly_id: str | None = None
@@ -119,10 +128,20 @@ class AuditLog:
             self.conn.commit()
             seq = cur.lastrowid
         else:
+            from psycopg.types.json import Json
+
             cur = self.conn.execute(
                 "INSERT INTO audit_event (anomaly_id, ts, actor, event_type, payload, prev_hash, "
                 f"row_hash) VALUES ({p},{p},{p},{p},{p},{p},{p}) RETURNING seq",
-                (anomaly_id, ts, actor, event_type, json.dumps(payload), prev_hash, row_hash),
+                (
+                    anomaly_id,
+                    ts,
+                    actor,
+                    event_type,
+                    Json(payload),
+                    bytes.fromhex(prev_hash) if prev_hash else None,
+                    bytes.fromhex(row_hash),
+                ),
             )
             seq = cur.fetchone()[0]
         return {"seq": seq, **content, "prev_hash": prev_hash, "row_hash": row_hash}
@@ -135,6 +154,8 @@ class AuditLog:
         )
         out = []
         for seq, anomaly_id, ts, actor, event_type, payload, prev_hash, row_hash in cur.fetchall():
+            if isinstance(ts, datetime):
+                ts = ts.isoformat()
             out.append(
                 {
                     "seq": seq,
@@ -143,8 +164,8 @@ class AuditLog:
                     "actor": actor,
                     "event_type": event_type,
                     "payload": json.loads(payload) if isinstance(payload, str) else payload,
-                    "prev_hash": prev_hash,
-                    "row_hash": row_hash,
+                    "prev_hash": _hex_hash(prev_hash) if prev_hash is not None else None,
+                    "row_hash": _hex_hash(row_hash),
                 }
             )
         return out
