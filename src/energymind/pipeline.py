@@ -266,6 +266,7 @@ def run(
     r_max: int | None = None,
     qdrant: bool = False,
     reset: bool = False,
+    reuse_verified: bool = False,
     analyst=None,
     validator=None,
     human_decisions: dict[str, object] | None = None,
@@ -301,10 +302,11 @@ def run(
         from energymind.retrieval import LocalQdrantRetriever
 
         retriever = LocalQdrantRetriever(settings.store.qdrant)
-        if retriever.count() > 0 and not reset:
+        if retriever.count() > 0 and not (reset or reuse_verified):
             raise RuntimeError(
                 "the Qdrant collection is not empty; pass --reset to avoid reusing a "
-                "collection that may hold labels from another run"
+                "collection that may hold labels from another run, or --reuse-verified "
+                "to deliberately retrieve against its verified cases"
             )
         if reset:
             retriever.delete_collection()
@@ -628,6 +630,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--n-test", type=int, default=20)
     parser.add_argument("--qdrant", action="store_true")
     parser.add_argument("--reset", action="store_true", help="recreate the Qdrant collection")
+    parser.add_argument(
+        "--reuse-verified",
+        action="store_true",
+        help="retrieve against an existing collection's verified cases "
+        "(no ingest, no reset; e.g. the shared cloud collection)",
+    )
     parser.add_argument("--demo", action="store_true")
     human_mode = parser.add_mutually_exclusive_group()
     human_mode.add_argument(
@@ -668,6 +676,7 @@ def main(argv: list[str] | None = None) -> int:
         n_test=args.n_test,
         qdrant=args.qdrant,
         reset=args.reset,
+        reuse_verified=args.reuse_verified,
         human_default=human_default,
         human_action_default=human_action_default,
         interactive=args.interactive_human_review,
