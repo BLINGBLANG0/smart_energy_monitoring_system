@@ -260,7 +260,91 @@ def evidence_checks(window: pd.DataFrame, tolerance: float = 1e-2) -> list[dict]
 
     checks.append({"check": "nilm_residual_total", "value": _median("nilm_resid_total")})
     checks.append({"check": "sub_meter_share_cooling", "value": _median("sub2_share")})
+    der = der_explanation(window, observed, expected)
+    if der is not None:
+        checks.append(der)
     return checks
+
+
+#: Lag of the replay check (a replay attack copies the household's own past week).
+REPLAY_LAG = pd.Timedelta(days=7)
+#: Share of comparable intervals that must be exact copies to call a replay.
+REPLAY_MATCH_SHARE = 0.9
+#: Readings below this (kW) are ignored: near-zero loads can repeat by coincidence.
+REPLAY_MIN_KW = 0.05
+#: Comparable intervals needed. One suffices: on clean 5%/seed-1 data only 1 in ~11,000
+#: intervals equals the same household's reading a week earlier, and a false match only
+#: makes the agents disagree (escalation), never an automatic action.
+REPLAY_MIN_INTERVALS = 1
+
+
+def replay_check(
+    window: pd.DataFrame, frame: pd.DataFrame, household_id: str, lag: pd.Timedelta = REPLAY_LAG
+) -> dict | None:
+    """Is the window an exact copy of the same household's readings ``lag`` earlier?
+
+    Natural load never repeats to the last digit a week later, while a replay attack
+    copies a past block verbatim. Intervals where both readings are near zero are
+    ignored. ``None`` when fewer than ``REPLAY_MIN_INTERVALS`` intervals are comparable.
+    """
+    if "active_power_kw" not in window.columns:
+        return None
+    own = frame[frame["household_id"] == household_id].set_index("ts_utc")["active_power_kw"]
+    own = own[~own.index.duplicated()]
+    current = window.set_index("ts_utc")["active_power_kw"]
+    prior = own.reindex(current.index - lag).to_numpy(dtype=float)
+    now = current.to_numpy(dtype=float)
+    comparable = (
+        np.isfinite(now)
+        & np.isfinite(prior)
+        & ((np.abs(now) >= REPLAY_MIN_KW) | (np.abs(prior) >= REPLAY_MIN_KW))
+    )
+    if comparable.sum() < REPLAY_MIN_INTERVALS:
+        return None
+    identical = np.abs(now - prior) <= 1e-6 * np.maximum(1.0, np.abs(now))
+    share = float(identical[comparable].mean())
+    return {
+        "check": "replay_match",
+        "lag_h": round(lag / pd.Timedelta(hours=1), 1),
+        "identical_share": round(share, 3),
+        "n_compared": int(comparable.sum()),
+        "status": "match" if share >= REPLAY_MATCH_SHARE else "no_match",
+    }
+
+
+#: Share of the baseline deviation a DER channel must cover to "explain" it.
+DER_EXPLAINS_SHARE = 0.5
+#: Minimum DER power (kW) for it to count as active.
+DER_MIN_KW = 0.5
+
+
+def der_explanation(window: pd.DataFrame, observed, expected) -> dict | None:
+    """Does measured EV charging / PV generation explain the baseline deviation?
+
+    Finding O2: EV charging (11 kW bursts) and midday PV legitimately push a
+    household far from its hour-of-week baseline. A positive deviation is explained
+    when the EV sub-meter covers at least half of it; a negative one when PV
+    generation does. ``None`` when the window has no DER channels.
+    """
+    has_ev, has_pv = "ev_load_kw" in window.columns, "solar_generation_kw" in window.columns
+    if not (has_ev or has_pv) or pd.isna(observed) or pd.isna(expected):
+        return None
+    deviation = float(observed) - float(expected)
+    ev = float(window["ev_load_kw"].median()) if has_ev else 0.0
+    pv = float(window["solar_generation_kw"].median()) if has_pv else 0.0
+    ev, pv = (0.0 if pd.isna(ev) else ev), (0.0 if pd.isna(pv) else pv)
+    if deviation > 0:
+        source, power = "ev_charging", ev
+    else:
+        source, power = "pv_generation", pv
+    explains = power >= DER_MIN_KW and power >= DER_EXPLAINS_SHARE * abs(deviation)
+    return {
+        "check": "der_load",
+        "source": source,
+        "der_kw": round(power, 3),
+        "deviation_kw": round(deviation, 3),
+        "status": "explains_deviation" if explains else "absent",
+    }
 
 
 def window_facts(

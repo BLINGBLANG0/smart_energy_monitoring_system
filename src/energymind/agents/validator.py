@@ -577,6 +577,44 @@ def build_validator_view(
             )
         )
 
+    # 5a. Replay check: the window is a verbatim copy of the household's past week
+    replay_entry = checks_by_name.get("replay_match") or {}
+    if replay_entry.get("status") is not None:
+        eid = "sensor.replay_match"
+        seen_ids.add(eid)
+        items.append(
+            EvidenceItem(
+                id=eid,
+                source="sensor.diagnostics",
+                description=(
+                    f"Share of readings identical to the same household "
+                    f"{replay_entry.get('lag_h', 168)} h earlier"
+                ),
+                value=builtins.round(float(replay_entry.get("identical_share") or 0.0), 3),
+                unit="ratio",
+                status=str(replay_entry["status"]),
+            )
+        )
+
+    # 5b. Distributed-energy explanation (finding O2): EV charging / PV generation
+    der_entry = checks_by_name.get("der_load") or {}
+    if der_entry.get("status") is not None:
+        eid = "der.explained_load"
+        seen_ids.add(eid)
+        items.append(
+            EvidenceItem(
+                id=eid,
+                source="der.submeter",
+                description=(
+                    f"Measured {str(der_entry.get('source', 'DER')).replace('_', ' ')} power "
+                    "versus the baseline deviation"
+                ),
+                value=builtins.round(float(der_entry.get("der_kw") or 0.0), 3),
+                unit="kW",
+                status=str(der_entry["status"]),
+            )
+        )
+
     v_dev = facts.get("voltage_dev") or record.get("voltage_dev")
     if v_dev is not None:
         eid = "sensor.voltage_deviation"
@@ -754,6 +792,12 @@ class RuleBasedValidator:
         z_item = view.evidence.get("baseline.z_score")
         z_val = float(z_item.value) if z_item is not None and z_item.value is not None else None
 
+        replay_item = view.evidence.get("sensor.replay_match")
+        is_replay = replay_item is not None and replay_item.status == "match"
+
+        der_item = view.evidence.get("der.explained_load")
+        der_explains = der_item is not None and der_item.status == "explains_deviation"
+
         hist_sim_item = view.evidence.get("history.0.similarity")
         hist_orig_item = view.evidence.get("history.0.origin")
         hist_sim = (
@@ -822,6 +866,20 @@ class RuleBasedValidator:
                     "requesting meter reread."
                 )
 
+        # Branch 3b: verbatim copy of the household's own past week -> replay attack
+        elif is_replay and not is_ident_broken:
+            origin = DecisionOrigin.ADVERSARIAL
+            action = Action.INVESTIGATE_TAMPERING
+            evidence_ids = ["sensor.replay_match"]
+            if ident_item:
+                evidence_ids.append("physics.current_vs_power_identity")
+            support = 0.85
+            rationale = (
+                f"{float(replay_item.value):.0%} of the readings are identical to the same "
+                "household one week earlier while identities hold; consistent with a "
+                "replayed (falsified) data block."
+            )
+
         # Branch 4: Coherent neighborhood grid event
         elif is_coherent and not is_ident_broken:
             origin = DecisionOrigin.PHYSICAL_EVENT
@@ -835,6 +893,21 @@ class RuleBasedValidator:
             rationale = (
                 f"Deviation is shared across neighboring meters ({neigh_val:.0%}) while "
                 "electrical identities hold; indicates genuine physical grid event."
+            )
+
+        # Branch 4b: the deviation is legitimate EV/PV load (finding O2), identities hold
+        elif der_explains and not is_ident_broken:
+            action = Action.NO_ACTION
+            origin = DecisionOrigin.UNKNOWN
+            evidence_ids = ["der.explained_load"]
+            if z_item:
+                evidence_ids.append("baseline.z_score")
+            if ident_item:
+                evidence_ids.append("physics.current_vs_power_identity")
+            support = 0.75
+            rationale = (
+                f"Measured distributed-energy load ({der_item.value} kW) explains the "
+                "deviation from baseline while electrical identities hold; no data action."
             )
 
         # Branch 5: Suspicious load suppression (adversarial)

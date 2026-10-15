@@ -1,7 +1,7 @@
 # Benchmark: detection and classification (Step 8)
 
 > Implementation: `src/energymind/benchmark.py`, `detect/`, `classify.py`, `evaluate.py`,
-> `benchmark_plots.py`. Results: `results/runs.jsonl`. Figures: `results/figures/bench_*.png`.
+> `benchmark_plots.py`. Results: `results/benchmark/runs.jsonl`. Figures: `results/figures/benchmark/bench_*.png`.
 > Reproduce: `python -m energymind.benchmark --prevalence 0.05 --seeds 1 2 3`.
 
 This document specifies how the anomaly detectors and the type/origin classifier
@@ -40,10 +40,11 @@ seeds 1–3.
 | --- | --- | --- | --- |
 | `robust_z` | baseline | `|P - median(how)| / (1.4826 MAD)` | the bar to beat |
 | `rules` | rules | physics residuals + baseline z + coherence | naive injections (broken identities) |
+| `seasonal_naive` | forecasting | `|P[t] - P[t-48]|` in robust units (scale fitted per household on train) | the forecasting baseline (SARIMA is the slower, optional upgrade) |
 | `iforest` | classical ML | window features | tabular outliers |
 | `ecod` | statistical (PyOD) | window features | parameter-free tail anomalies |
 | `matrix_profile` | distance | univariate P (STUMPY) | discords **+ 7-day replay check** |
-| `ensemble` | ensemble | soft vote of rules + ecod + matrix_profile + iforest | combined unsupervised |
+| `ensemble` | ensemble | mean of per-household robust z of rules + ecod + matrix_profile + iforest (median/MAD fitted on **train** scores) | combined unsupervised |
 | `lstm_ae` | deep | 48-step multichannel windows (PyTorch) | multivariate reconstruction |
 | `supervised` | supervised | interval features + physics + NILM residual | **labelled upper bound** |
 
@@ -65,9 +66,14 @@ more anomalous) and consume the Step 6 feature table.
   * `+ph` — one threshold **per household** (each within its share of the budget);
   * `.oracle` — the best threshold on the **test** split with **no** budget
     constraint (an upper bound for that score, not a usable operating point).
-* **Splits.** Temporal train (Jan–Aug) / val (Sep–Oct) / test (Nov–Dec) **and** a
-  3-household hold-out (`HH_00053`, `HH_00072`, `HH_00089`). Detectors are fit on
-  train, thresholded on val, reported on test (and the hold-out).
+* **Splits.** Temporal train (Jan–Aug) / val (Sep–Oct) / test (Nov–Dec) on the 10
+  train/val households, **and** a 3-household hold-out (`HH_00053` EV, `HH_00072` commercial,
+  `HH_00089` solar; `benchmark.evaluation_parts`). Detectors are fit on train and
+  thresholded on val **without** the hold-out households; the hold-out is scored on
+  its **test months only**, so it measures transfer to unseen households and never
+  re-scores months a detector was trained on. (Before this fix the hold-out score
+  covered the whole year of households that were also in the training set; those
+  pre-fix rows are in git history, commit `7decdbc`.)
 * **Seeds.** 3 injection seeds, mean ± std.
 
 ## 5. Metrics (`evaluate.evaluate`)
@@ -78,6 +84,8 @@ more anomalous) and consume the Step 6 feature table.
 | `alert_precision` | alerts inside an event / all alerts |
 | `event_f1` | harmonic mean of the two |
 | `pr_auc` | point-level average precision |
+| `vus_pr` | volume under the PR surface (TSB-AD): soft-label average precision with a `sqrt` ramp of `l = 0..4` intervals around each event, averaged over `l` (`evaluate.vus_pr`) |
+| `inference_ms_per_household_day` | wall-clock scoring time / (households × days) |
 | `fa_per_household_week` | false alarms / (households × weeks) |
 | `latency_median` | intervals from `t_start` to the first alert |
 | `recall_by_type/severity/variant/scope` | event recall per group |
@@ -86,75 +94,98 @@ more anomalous) and consume the Step 6 feature table.
 Classification reports `type_macro_f1`, `origin_accuracy` and `origin_ece`
 (expected calibration error).
 
-## 6. Results — 3 seeds, prevalence 5%, temporal test split
+## 6. Results — 3 seeds, prevalence 5%
 
-**Detection** (mean ± std of event-F1; precision/recall and FA at the global
-operating point):
+### 6.1 Temporal test split (10 train/val households, Nov–Dec)
 
-| Detector | event F1 | recall | precision | PR-AUC | FA / hh-week |
-| --- | --- | --- | --- | --- | --- |
-| **supervised** | **0.891 ± 0.014** | 0.84 | 0.95 | 0.72 | 0.77 |
-| ensemble (`+ph`) | 0.683 ± 0.027 | — | — | — | — |
-| ensemble | 0.561 ± 0.057 | 0.41 | 0.94 | 0.43 | 0.52 |
-| rules (`+ph`) | 0.577 ± 0.034 | — | — | — | — |
-| **rules** | **0.552 ± 0.053** | 0.40 | 0.95 | 0.27 | 0.44 |
-| ecod (`+ph`) | 0.403 ± 0.080 | — | — | — | — |
-| robust_z (`+ph`) | 0.374 ± 0.068 | — | — | — | — |
-| iforest (`+ph`) | 0.360 ± 0.152 | — | — | — | — |
-| ecod | 0.299 ± 0.083 | 0.18 | 0.85 | 0.31 | 0.37 |
-| matrix_profile | 0.296 ± 0.029 | 0.18 | 0.87 | 0.28 | 0.84 |
-| iforest | 0.199 ± 0.060 | 0.13 | 0.50 | 0.25 | 1.26 |
-| robust_z | 0.191 ± 0.055 | 0.12 | 0.69 | 0.15 | 0.83 |
-| lstm_ae | 0.164 ± 0.060 | 0.13 | 0.32 | 0.12 | 1.73 |
+**Detection** (event-F1 mean ± std over seeds at the global operating point; other
+columns are seed means):
 
-**Oracle ceilings** (best achievable event-F1 for each score, mean over seeds):
-`supervised 0.896`, `ensemble 0.656`, `rules 0.561`, `ecod 0.453`, `iforest 0.414`,
-`matrix_profile 0.339`, `robust_z 0.320`, `lstm_ae 0.241`. The supervised score
-sits essentially at its ceiling; the unsupervised scores have headroom only via
-better models, not better thresholds.
+| Detector | event F1 | recall | precision | PR-AUC | VUS-PR | FA / hh-week | ms / hh-day |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **supervised** | **0.888 ± 0.005** | 0.82 | 0.96 | 0.74 | 0.73 | 0.68 | 0.24 |
+| ensemble | 0.522 ± 0.021 | 0.36 | 0.98 | 0.46 | 0.46 | 0.10 | 1.29 |
+| **rules** | **0.516 ± 0.018** | 0.35 | 0.98 | 0.29 | 0.29 | 0.10 | 0.01 |
+| ecod | 0.311 ± 0.085 | 0.19 | 0.89 | 0.35 | 0.35 | 0.30 | 0.26 |
+| matrix_profile | 0.284 ± 0.044 | 0.17 | 0.90 | 0.27 | 0.27 | 0.65 | 2.02 |
+| iforest | 0.181 ± 0.045 | 0.11 | 0.50 | 0.27 | 0.28 | 1.35 | 0.27 |
+| lstm_ae | 0.173 ± 0.072 | 0.13 | 0.40 | 0.14 | 0.14 | 1.52 | 0.39 |
+| seasonal_naive | 0.171 ± 0.042 | 0.10 | 0.64 | 0.15 | 0.15 | 0.58 | 0.01 |
+| robust_z | 0.159 ± 0.016 | 0.09 | 0.93 | 0.16 | 0.17 | 0.10 | 0.00 |
 
-**Where the misses are (seed 1).** For the strongest unsupervised detector
-(`rules`):
+**Per-household thresholds** (`+ph`, event-F1): supervised 0.892 ± 0.020, ensemble
+0.677 ± 0.033, rules 0.559 ± 0.028, ecod 0.417, seasonal_naive 0.390, robust_z 0.366,
+iforest 0.361, matrix_profile 0.292, lstm_ae 0.229.
 
-| | naive | consistent |
-| --- | --- | --- |
-| recall | **0.80** | **0.15** |
+**Oracle ceilings** (best test threshold, no budget): supervised 0.901, ensemble 0.676,
+rules 0.535, ecod 0.501, iforest 0.443, matrix_profile 0.342, robust_z 0.337,
+seasonal_naive 0.309, lstm_ae 0.269. The supervised score sits at its ceiling; the
+unsupervised scores have headroom only via better models (and, for the ensemble,
+per-household thresholds), not a better global threshold.
 
-| length (intervals) | 1 | 2–6 | 7–48 | 49+ |
+**Where the misses are (seed 1).** For `rules`, recall is **0.76 on naive** and **0.00
+on consistent** variants; by length 0.00 (1 interval), 0.00 (2–6), 0.53 (7–48), 0.15
+(49+). The unsupervised detectors find the identity-breaking faults and miss the
+physics-consistent ones — hypothesis **H1** confirmed. The **supervised** detector,
+trained on the labels, recovers consistent recall to **0.70** (naive 0.96).
+
+### 6.2 Household hold-out (3 unseen households, test months)
+
+| Detector | event F1 | recall | precision | FA / hh-week |
 | --- | --- | --- | --- | --- |
-| `rules` recall | 0.00 | 0.57 | 0.60 | 0.22 |
+| supervised | 0.617 ± 0.312 | 0.88 | 0.54 | **18.47** |
+| ensemble | 0.518 ± 0.209 | 0.38 | 0.87 | 0.32 |
+| rules | 0.517 ± 0.135 | 0.38 | 0.85 | 0.36 |
+| matrix_profile | 0.256 ± 0.035 | 0.15 | 0.81 | 1.25 |
+| ecod | 0.208 ± 0.079 | 0.13 | 0.57 | 0.70 |
+| robust_z | 0.188 ± 0.075 | 0.11 | 0.60 | 0.36 |
+| iforest | 0.160 ± 0.034 | 0.10 | 0.52 | 0.99 |
+| lstm_ae | 0.150 ± 0.161 | 0.20 | 0.27 | 5.02 |
+| seasonal_naive | 0.109 ± 0.022 | 0.06 | 0.50 | 0.29 |
 
-So the unsupervised detectors find the **naive** (identity-breaking) faults and
-mostly miss the **consistent** ones — hypothesis **H1** confirmed. The
-**supervised** detector, trained on the labels, recovers `consistent` recall to
-**0.68** (naive 1.0).
+The hold-out has 14–22 events per seed, hence the wide spread. **The labelled detector
+does not transfer**: on households it never saw, its threshold produces 18 false alarms
+per household-week (budget: 1). Seed 1 attributes them: 372 of 395 false-alarm rows
+come from the commercial hold-out household `HH_00072` (one commercial household is
+in training, and its load level differs), 18 from the solar household, 5 from the EV
+household. A model that learned the training households' load levels mistakes a new
+load profile for an anomaly. The physics
+rules transfer unchanged (0.52 on both splits) because they test identities, not load
+levels. This is the motivation for per-node adaptation in Phase 2
+(`docs/fcl_design.md`).
 
-![leaderboard](../results/figures/bench_detection_leaderboard.png)
+![leaderboard](../results/figures/benchmark/bench_detection_leaderboard.png)
 
-![recall breakdown](../results/figures/bench_recall_breakdown.png)
+![recall breakdown](../results/figures/benchmark/bench_recall_breakdown.png)
 
 ## 7. Classification
 
-Each **event** becomes one case: detector-relevant features are aggregated
-(mean and max) over the event window, plus the four detector scores, duration and
-scope. LightGBM (primary) and Random Forest (TreeSHAP-friendly comparison) are
-isotonic-calibrated and chosen by validation macro-F1.
+Each **event** becomes one case: detector-relevant features are aggregated (mean and
+max) over the event window, plus the detector scores and the window duration. Every
+feature is computed from the observed window; the event's label columns (`scope`, the
+number of households the injector touched) are kept for scoring only. (Earlier
+versions fed `scope` and the injected household count to the model — a label leak; the
+classifier now has to infer coherence from the observed `neigh_share`.) LightGBM
+(primary) and Random Forest (TreeSHAP-friendly comparison) are isotonic-calibrated and
+chosen by validation macro-F1.
 
-| Model | type macro-F1 | origin accuracy | origin ECE |
-| --- | --- | --- | --- |
-| LightGBM (selected) | 0.51 – 0.57 | 0.80 | 0.15 – 0.20 |
-| Random Forest | 0.43 | 0.75 | 0.22 |
+| Seed | model | type macro-F1 | origin accuracy | origin ECE |
+| --- | --- | --- | --- | --- |
+| 1 | LightGBM | 0.504 | 0.797 | 0.026 |
+| 2 | LightGBM | 0.595 | 0.800 | 0.203 |
+| 3 | LightGBM | 0.533 | 0.784 | 0.224 |
 
-Type macro-F1 is noisy because there are only ~200 train / ~69 test events and
-some types have 1–4 examples; per-seed values are in `runs.jsonl`.
+Removing the leaky features left origin accuracy at ~0.80, so the coherence signal
+is genuinely in the data. Type macro-F1 is noisy: there are only ~200 train / ~50 test
+events and some types have 1–4 examples.
 
-![classifier](../results/figures/bench_classifier.png)
+![classifier](../results/figures/benchmark/bench_classifier.png)
 
 Score separability and the precision-recall curves behind the leaderboard:
 
-![score distributions](../results/figures/bench_score_distributions.png)
+![score distributions](../results/figures/benchmark/bench_score_distributions.png)
 
-![PR curves](../results/figures/bench_pr_curves.png)
+![PR curves](../results/figures/benchmark/bench_pr_curves.png)
 
 ## 8. Selection rule
 
@@ -169,9 +200,10 @@ python -m energymind.inject --prevalence 0.05 --seed 1   # labels + series
 python -m energymind.features                            # features + NILM
 python -m energymind.benchmark --prevalence 0.05 --seeds 1 2 3
 python -m energymind.benchmark_plots --prevalence 0.05 --seed 1
+# or: make inject && make bench && make figures
 ```
 
-`results/runs.jsonl` — one record per `(task, model, thresholding, prevalence,
+`results/benchmark/runs.jsonl` — one record per `(task, model, thresholding, prevalence,
 seed, split)` with metrics, `git_commit`, `config_hash`, timestamp. Figures:
 `bench_detection_leaderboard`, `bench_detector_tradeoff`, `bench_recall_breakdown`,
 `bench_score_distributions`, `bench_pr_curves`, `bench_classifier`.
@@ -182,6 +214,9 @@ seed, split)` with metrics, `git_commit`, `config_hash`, timestamp. Figures:
   rates**.
 * The supervised detector uses the injected labels and is an **upper bound**, not
   a deployable unsupervised method.
-* `lstm_ae` is trained briefly (CPU); USAD/TranAD would be the upgrade.
-* Only prevalence 5% × seeds 1–3 is reported here; the grid is configurable.
+* `lstm_ae` is trained briefly (CPU); USAD/TranAD would be the upgrade (not
+  implemented). SARIMA, COPOD, HBOS and MOMENT are configured but disabled.
+* Only prevalence 5% × seeds 1–3 is reported here; the grid (1/5/10%) is configurable
+  (`--prevalence`).
+* The hold-out has few events per seed (14–22); its means carry wide CIs.
 * Classification is limited by the small number of events per type.

@@ -46,6 +46,7 @@ splits:
     train: { start: 2020-01-01, end: 2020-09-01 }
     val:   { start: 2020-09-01, end: 2020-11-01 }
     test:  { start: 2020-11-01, end: 2020-12-31 }
-  # Fill after EDA: one solar household, one with an EV, one commercial_small.
-  # Empty until Step 4 chooses them.
-  holdout_households: []
+  # One solar household, one with an EV, one commercial_small (Step 4 choice,
+  # recorded in data/splits.json). They never reach fit/thresholding; the benchmark
+  # scores them on the test months only.
+  holdout_households: [HH_00053_AUS, HH_00072_AUS, HH_00089_AUS]

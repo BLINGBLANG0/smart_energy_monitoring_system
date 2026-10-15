@@ -84,3 +84,37 @@ def test_choose_thresholds_meets_error_target():
     # the confident, correct cases are autonomous; the rest are not
     assert tiers[0] == 1
     assert tiers[-1] in (2, 3)
+
+
+def test_converged_dismissal_goes_to_approval_not_human_led():
+    policy = load_settings().policy
+    # both agents judge the alert a false alarm: a human approves the dismissal
+    assert classify_tier(0.9, "no_action", "unknown", True, policy, tau_review=0.5) == 2
+    # ... but never autonomously, and never without convergence or with a low f
+    assert classify_tier(0.999, "no_action", "unknown", True, policy, tau_auto=0.5) == 2
+    assert classify_tier(0.9, "no_action", "unknown", False, policy) == 3
+    assert classify_tier(0.1, "no_action", "unknown", True, policy, tau_review=0.5) == 3
+
+
+def test_decision_correct_scores_action_and_origin():
+    from energymind.policy import NO_ANOMALY, decision_correct
+
+    policy = load_settings().policy
+    assert decision_correct("flag_data_suspect", "data_quality", "data_quality", policy)
+    # right origin, wrong action
+    assert not decision_correct("investigate_tampering", "data_quality", "data_quality", policy)
+    # right action family, wrong origin
+    assert not decision_correct("flag_data_suspect", "unknown", "data_quality", policy)
+    # a false alarm is right only when dismissed
+    assert decision_correct("no_action", "unknown", NO_ANOMALY, policy)
+    assert not decision_correct("flag_data_suspect", "unknown", NO_ANOMALY, policy)
+
+
+def test_lower_risk_tie_break_prefers_the_less_invasive_action():
+    from energymind.policy import lower_risk_action
+
+    policy = load_settings().policy
+    assert lower_risk_action("flag_data_suspect", "no_action", policy) == "no_action"
+    assert lower_risk_action("request_meter_reread", "flag_data_suspect", policy) == (
+        "flag_data_suspect"
+    )

@@ -117,6 +117,9 @@ P_ANOMALY_QUARANTINE_THRESHOLD: float = 0.85
 #: Origin probability threshold for escalating data quality failure to quarantine.
 ORIGIN_QUARANTINE_THRESHOLD: float = 0.80
 
+#: Classifier class for an alert that matches no anomaly (a detector false alarm).
+NO_ANOMALY_CLASS: str = "no_anomaly"
+
 
 # --------------------------------------------------------------------------- #
 # Analyst View Builder
@@ -385,6 +388,17 @@ class RuleBasedAnalyst:
                 rationale = (
                     f"Anomaly detected but origin distribution is ambiguous between top candidates "
                     f"({top_orig}={top_prob:.2f}, margin={margin:.2f}); flagging as suspect."
+                )
+
+            elif top_orig == NO_ANOMALY_CLASS:
+                # The classifier says the alert is a detector false alarm: dismiss it.
+                action = Action.NO_ACTION
+                origin = DecisionOrigin.UNKNOWN
+                evidence_ids = [f"model.origin.{top_orig}"]
+                support = builtins.round(top_prob, 4)
+                rationale = (
+                    f"Classifier rates the alert a likely false alarm "
+                    f"({top_orig}={top_prob:.2f}); no action on the data."
                 )
 
             elif top_orig == "data_quality":

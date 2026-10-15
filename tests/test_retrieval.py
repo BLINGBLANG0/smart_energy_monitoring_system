@@ -89,3 +89,13 @@ def test_qdrant_embedded_roundtrip(tmp_path):
     assert len(hits2) == 2
     assert hits2[0].similarity >= hits2[-1].similarity
     retriever._client.close()
+
+
+def test_written_back_case_is_reusable_only_after_verification():
+    from energymind.retrieval import _is_causal
+
+    case = _case(0, t_start="2020-11-01T00:00:00+00:00", t_end="2020-11-01T02:00:00+00:00")
+    assert _is_causal(case, "2020-11-01T03:00:00+00:00")
+    case.verified_at = "2020-11-04T02:00:00+00:00"  # outcome confirmed 3 days later
+    assert not _is_causal(case, "2020-11-01T03:00:00+00:00")
+    assert _is_causal(case, "2020-11-05T00:00:00+00:00")

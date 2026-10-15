@@ -224,12 +224,23 @@ class PolicyConfig(_Base):
     tiers: TiersConfig
     actions: dict[str, ActionSpec]
     never_automate: list[str] = Field(default_factory=list)
+    #: True outcome (injected origin, or ``no_anomaly`` for a false alarm) -> the
+    #: actions that count as a correct decision for it (blueprint Section 12 target).
+    acceptable_actions: dict[str, list[str]] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _never_automate_not_an_action(self) -> PolicyConfig:
         overlap = set(self.never_automate) & set(self.actions)
         if overlap:
             raise ValueError(f"never_automate overlaps the action set: {sorted(overlap)}")
+        unknown = {
+            action
+            for actions in self.acceptable_actions.values()
+            for action in actions
+            if action not in self.actions
+        }
+        if unknown:
+            raise ValueError(f"acceptable_actions names unknown actions: {sorted(unknown)}")
         return self
 
 
@@ -295,6 +306,9 @@ class RetrievalConfig(_Base):
     k: int = 5
     #: Minimum cosine similarity for a "seen before" match.
     tau_sim: float = 0.9
+    #: Hours between a decided case's end and the confirmation of its outcome; a
+    #: written-back decision is reusable as a verified precedent only after that.
+    verification_lag_h: float = Field(default=72.0, ge=0.0)
 
 
 class StoreConfig(_Base):

@@ -23,3 +23,6 @@ retrieval:
   k: 5
   #: Minimum cosine similarity for a "seen before" match (chosen on validation).
   tau_sim: 0.9
+  #: A decided case becomes a reusable verified precedent only once its outcome is
+  #: confirmed (meter reread, field check): this many hours after the case ends.
+  verification_lag_h: 72

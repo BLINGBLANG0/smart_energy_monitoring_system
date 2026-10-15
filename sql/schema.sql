@@ -33,8 +33,10 @@ CREATE TRIGGER audit_event_no_update
     BEFORE UPDATE OR DELETE ON audit_event
     FOR EACH ROW EXECUTE FUNCTION audit_event_immutable();
 
--- If a dedicated application role exists, revoke writes beyond INSERT.
--- REVOKE UPDATE, DELETE ON audit_event FROM app_role;
+-- Database-level immutability beyond the trigger: nobody but the owner may
+-- UPDATE/DELETE/TRUNCATE (TRUNCATE bypasses row triggers). Grant the application
+-- role INSERT/SELECT only, e.g.  GRANT INSERT, SELECT ON audit_event TO app_role;
+REVOKE UPDATE, DELETE, TRUNCATE ON audit_event FROM PUBLIC;
 
 -- ---------------------------------------------------------------------------
 -- Case mirror (optional). The canonical vectors are in Qdrant; this table is a

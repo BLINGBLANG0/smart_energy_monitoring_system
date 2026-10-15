@@ -961,8 +961,8 @@ def test_uncited_peer_evidence_remains_hidden(sample_raw_record: dict[str, Any])
     delib.deliberate(sample_raw_record)
 
     v_r2_view = validator.calls[1]["view"]
-    assert "model.p_anomaly" in v_r2_view.evidence
     for eid in v_r2_view.evidence.ids:
+        assert not eid.startswith("model.")
         assert not eid.startswith("xai.shap.")
         assert not eid.startswith("xai.lime.")
 
@@ -1002,9 +1002,10 @@ def test_analyst_can_receive_cited_physics_evidence_after_r1(
     assert "physics.current_vs_power_identity" in analyst.calls[1]["view"].evidence
 
 
-def test_validator_can_receive_cited_model_evidence_after_r1(
+def test_validator_never_receives_cited_model_evidence(
     sample_raw_record: dict[str, Any],
 ) -> None:
+    """Anti-anchoring: model-side evidence stays with the Analyst in every round."""
     a_prop = make_prop(
         AgentRole.ANALYST,
         Action.QUARANTINE_AND_ESTIMATE,
@@ -1013,10 +1014,15 @@ def test_validator_can_receive_cited_model_evidence_after_r1(
     )
     analyst = ScriptedAgent(AgentRole.ANALYST, [a_prop, a_prop])
     validator = ScriptedAgent(AgentRole.VALIDATOR)
-    delib = Deliberator(analyst=analyst, validator=validator, r_max=2)
+    log = AuditLog(sqlite_path=":memory:")
+    delib = Deliberator(analyst=analyst, validator=validator, r_max=2, audit_log=log)
     delib.deliberate(sample_raw_record)
 
-    assert "model.p_anomaly" in validator.calls[1]["view"].evidence
+    assert "model.p_anomaly" not in validator.calls[1]["view"].evidence
+    disclosed = [e for e in log.events() if e["event_type"] == "peer_evidence_disclosed"]
+    assert disclosed and disclosed[0]["payload"]["analyst_withheld_model_ids"] == [
+        "model.p_anomaly"
+    ]
 
 
 def test_raw_peer_agent_view_never_shared(sample_raw_record: dict[str, Any]) -> None:
@@ -1978,9 +1984,9 @@ def test_peer_exchange_does_not_expose_entire_analyst_view(
     validator = ScriptedAgent(AgentRole.VALIDATOR)
     Deliberator(analyst=analyst, validator=validator, r_max=2).deliberate(sample_raw_record)
 
-    # Validator view in round 2 has model.p_anomaly, but NOT other uncited analyst evidence
+    # Validator view in round 2 has neither the cited model evidence nor anything else
     v_r2_view = validator.calls[1]["view"]
-    assert "model.p_anomaly" in v_r2_view.evidence
+    assert "model.p_anomaly" not in v_r2_view.evidence
     assert "model.score" not in v_r2_view.evidence
     assert "xai.reliability" not in v_r2_view.evidence
 

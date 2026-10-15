@@ -33,6 +33,7 @@ from energymind.agents.base import (
 )
 from energymind.agents.llm_agent import create_analyst_agent, create_validator_agent
 from energymind.agents.validator import (
+    FORBIDDEN_VALIDATOR_ID_PREFIXES,
     HistoricalCaseSummary,
     RuleBasedValidator,
     build_validator_view,
@@ -85,6 +86,23 @@ def build_peer_context(
                 proposal.agent.value,
             )
     return tuple(disclosed)
+
+
+def validator_visible(items: Sequence[EvidenceItem]) -> tuple[list[EvidenceItem], list[str]]:
+    """Split Analyst-cited items into those the Validator may see and those withheld.
+
+    The Validator never reads model probabilities, detector scores or SHAP/LIME (that
+    is what keeps its agreement informative), so peer disclosure from the Analyst
+    passes only the evidence that is not model-side; the withheld ids are logged.
+    """
+    visible: list[EvidenceItem] = []
+    withheld: list[str] = []
+    for item in items:
+        if item.id.startswith(FORBIDDEN_VALIDATOR_ID_PREFIXES):
+            withheld.append(item.id)
+        else:
+            visible.append(item)
+    return visible, withheld
 
 
 def create_effective_view(
@@ -278,7 +296,9 @@ class Deliberator:
                     for item in new_v_items:
                         cumulative_validator_disclosed[item.id] = item
 
-                    new_a_items = build_peer_context(snapshot_a, analyst_base_view)
+                    new_a_items, withheld_a_ids = validator_visible(
+                        build_peer_context(snapshot_a, analyst_base_view)
+                    )
                     for item in new_a_items:
                         cumulative_analyst_disclosed[item.id] = item
 
@@ -290,6 +310,7 @@ class Deliberator:
                             "round_to": current_round,
                             "validator_disclosed_ids": [it.id for it in new_v_items],
                             "analyst_disclosed_ids": [it.id for it in new_a_items],
+                            "analyst_withheld_model_ids": withheld_a_ids,
                         },
                         anomaly_id=anomaly_id,
                     )

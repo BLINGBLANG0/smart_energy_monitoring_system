@@ -43,7 +43,8 @@ ml = [
 ]
 deep = ["torch>=2.1"]
 agents = ["ollama>=0.3"]
-db = ["psycopg[binary]>=3.1", "pgvector>=0.2"]
+# Vector memory (Qdrant, the reference backend) + optional Postgres audit log.
+db = ["qdrant-client>=1.12", "psycopg[binary]>=3.1"]
 viz = ["matplotlib>=3.8", "seaborn>=0.13"]
 dev = ["pytest>=7.4", "pytest-cov>=4.1", "ruff>=0.4", "ipykernel>=6.29"]
 all = [
@@ -83,9 +84,10 @@ quote-style = "double"
 testpaths = ["tests"]
 # `-p no:twisted` guards against an unrelated, broken pytest-twisted global
 # install; it is a no-op on machines (and in CI) where that plugin is absent.
-addopts = "-q -p no:twisted"
+# Slow real-data integration tests are deselected by default (`make test-all` runs them).
+addopts = "-q -p no:twisted -m 'not slow'"
 markers = [
   "slow: tests that take more than a few seconds",
-  "db: requires a running PostgreSQL + pgvector instance",
+  "db: requires a running PostgreSQL instance",
 ]
 filterwarnings = ["ignore::DeprecationWarning"]

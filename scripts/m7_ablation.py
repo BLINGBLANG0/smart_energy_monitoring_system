@@ -6,9 +6,13 @@ row per (case, mode) so the paper can compare:
     rule : RuleBasedAnalyst + RuleBasedValidator (deterministic, offline)
     llm  : the configured LLM agents (Ollama), falling back per call if unreachable
 
-Rows are written to ``results/m7_ablation.json`` (and printed as a table). Every
-deliberation message is also written to a fresh hash-chained audit log, and the
-event count per case is recorded.
+Each record carries the same evidence the M8 pipeline gives the agents: the
+``rules`` detector score and the calibrated LightGBM type/origin probabilities
+(trained on the training split only). Each row is scored against the injected label
+with the policy's correctness rule (action acceptable for the true origin, origin
+right). Rows are written to ``results/agents/m7_ablation.json`` with a per-mode summary
+(and printed as a table). Every deliberation message is also written to a fresh
+hash-chained audit log, and the event count per case is recorded.
 
     python scripts/m7_ablation.py --modes rule                 # offline rows
     python scripts/m7_ablation.py --modes rule llm --endpoint https://<ollama>
@@ -27,7 +31,7 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from energymind import evaluate, io  # noqa: E402
+from energymind import evaluate, io, pipeline  # noqa: E402
 from energymind.agent_pipeline import _build_record, run_case  # noqa: E402
 from energymind.agents import (  # noqa: E402
     RuleBasedAnalyst,
@@ -37,7 +41,7 @@ from energymind.agents import (  # noqa: E402
 )
 from energymind.agents.llm_agent import OllamaBackend, OpenAICompatibleBackend  # noqa: E402
 from energymind.config import load_settings  # noqa: E402
-from energymind.detect.rules import Rules  # noqa: E402
+from energymind.policy import decision_correct  # noqa: E402
 from energymind.retrieval import InMemoryRetriever  # noqa: E402
 from energymind.store import AuditLog, MemoryStore  # noqa: E402
 
@@ -78,7 +82,7 @@ def main() -> int:
     parser.add_argument("--validator-model", default="granite4.2:8b")
     parser.add_argument("--feature-file", default="data/features/features.parquet")
     parser.add_argument("--label-file", default="data/injected/labels.parquet")
-    parser.add_argument("--output-json", default="results/m7_ablation.json")
+    parser.add_argument("--output-json", default="results/agents/m7_ablation.json")
     args = parser.parse_args()
 
     io.load_env()
@@ -92,8 +96,18 @@ def main() -> int:
     test_start = pd.Timestamp(t.test.start).tz_localize("UTC") - pd.Timedelta(hours=off)
     test_ids = events.loc[events["t_start"] >= test_start, "anomaly_id"].unique()[: args.cases]
 
-    detector_scores = Rules().fit(frame).score(frame)
-    records = {cid: _build_record(frame, events, cid, detector_scores) for cid in test_ids}
+    # same evidence as the M8 pipeline: detector fitted on train, classifier on train
+    prepared = pipeline.prepare_windows(settings, frame, events, case_source="events")
+    detector_scores = prepared["scores"]
+    score_map = {"rules": detector_scores}
+    classifier = pipeline.fit_classifier(settings, frame, prepared["train_windows"], score_map)
+    chosen = events[events["anomaly_id"].isin(test_ids)]
+    proba = pipeline._classify_windows(frame, chosen, score_map, classifier)
+    records = {
+        cid: _build_record(frame, events, cid, detector_scores, classification=proba.get(cid))
+        for cid in test_ids
+    }
+    truth = events.drop_duplicates("anomaly_id").set_index("anomaly_id")
 
     rows: list[dict] = []
     print(
@@ -119,10 +133,12 @@ def main() -> int:
             d = outcome.decision
             result = outcome.deliberation
             fallback = bool(result and (result.analyst_fallback or result.validator_fallback))
+            true_origin = str(truth.loc[cid, "origin"])
             row = {
                 "case_id": str(cid),
-                "true_type": records[cid]["type_pred"],
-                "true_origin": records[cid]["origin_pred"],
+                "true_type": str(truth.loc[cid, "type"]),
+                "true_origin": true_origin,
+                "predicted_origin": records[cid]["origin_pred"],
                 "mode": mode,
                 "path": outcome.path,
                 "converged": d["converged"],
@@ -137,6 +153,9 @@ def main() -> int:
                 "audit_events": len(store.audit.events()),
                 "audit_valid": store.audit.verify_chain()["valid"],
                 "latency_s": latency,
+                "correct": decision_correct(
+                    outcome.proposal_action, outcome.proposal_origin, true_origin, settings.policy
+                ),
             }
             rows.append(row)
             print(
@@ -146,11 +165,24 @@ def main() -> int:
                 f"{row['audit_events']:<5} | {latency}s"
             )
 
+    by_mode = {}
+    for mode in args.modes:
+        group = [r for r in rows if r["mode"] == mode]
+        by_mode[mode] = {
+            "n": len(group),
+            "accuracy": round(sum(r["correct"] for r in group) / len(group), 4),
+            "convergence_rate": round(sum(bool(r["converged"]) for r in group) / len(group), 4),
+            "mean_rounds": round(sum(r["rounds_used"] or 0 for r in group) / len(group), 3),
+            "fallback_rate": round(sum(r["fallback_used"] for r in group) / len(group), 4),
+            "mean_latency_s": round(sum(r["latency_s"] for r in group) / len(group), 3),
+        }
+        print(f"{mode}: {by_mode[mode]}")
     summary = {
         "timestamp": datetime.now(UTC).isoformat(),
         "modes": args.modes,
         "cases": len(test_ids),
         "r_max": args.r_max,
+        "summary_by_mode": by_mode,
         "rows": rows,
         "note": "M7 rule-based vs LLM ablation (LLM rows fall back if the endpoint is unreachable)",
     }

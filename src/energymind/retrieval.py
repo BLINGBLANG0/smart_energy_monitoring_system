@@ -52,6 +52,10 @@ class Case:
     #: Provenance of the case ('train_history' for ingested train events, 'decision' for
     #: cases written back after being decided).
     source: str | None = None
+    #: When the outcome was confirmed (ISO-8601 UTC). A written-back decision is only
+    #: verified once its outcome is known (e.g. a reread or a field check), so it may be
+    #: reused only by queries that start after this moment. ``None`` -> ``t_end``.
+    verified_at: str | None = None
 
 
 @dataclass
@@ -112,13 +116,16 @@ def _parse_ts(value: str | None):
 
 
 def _is_causal(case: Case, before: str | None) -> bool:
-    """True unless the case is not strictly before ``before`` (time-causal memory)."""
+    """True only if the case ended -- and its outcome was confirmed -- before ``before``."""
     if before is None:
         return True
     moment = _parse_ts(case.t_end)
     cutoff = _parse_ts(before)
     if moment is None or cutoff is None:
         return False  # unproven causality is treated as a violation
+    confirmed = _parse_ts(case.verified_at)
+    if confirmed is not None:
+        moment = max(moment, confirmed)
     return moment < cutoff
 
 
@@ -262,6 +269,7 @@ class LocalQdrantRetriever:
                     "t_start": case.t_start,
                     "t_end": case.t_end,
                     "source": case.source,
+                    "verified_at": case.verified_at,
                 },
             )
             for case in cases
@@ -330,6 +338,7 @@ class LocalQdrantRetriever:
                 t_start=payload.get("t_start"),
                 t_end=payload.get("t_end"),
                 source=payload.get("source"),
+                verified_at=payload.get("verified_at"),
             )
             if not _is_causal(case, before):
                 continue

@@ -24,6 +24,22 @@ actions:
   investigate_tampering:         { risk: high,   reversible: false }
   coordinate_with_grid_operator: { risk: high,   reversible: false }
 
+# Which actions count as a *correct* decision for each true outcome (blueprint
+# Section 12: the confidence target is "the proposed action is the correct one",
+# not only "the origin is right"). `no_anomaly` is a detector false alarm.
+acceptable_actions:
+  data_quality:
+    - flag_data_suspect
+    - quarantine_and_estimate
+    - request_meter_reread
+    - open_maintenance_ticket
+  physical_event:
+    - coordinate_with_grid_operator
+  adversarial:
+    - investigate_tampering
+  no_anomaly:
+    - no_action
+
 # The scenario acts on data, not equipment. These are never automated.
 never_automate:
   - remote_disconnect

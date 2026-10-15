@@ -14,8 +14,9 @@ with the six per-case inputs:
 * **H** - similarity-weighted share of the retrieved, causal, verified precedents whose
   ``origin_pred == proposal_origin``, shrunk toward the validation base rate ``p0``:
   ``(sum(s*o) + m*p0) / (sum(s) + m)`` with ``m = 2``; with no precedents ``H = p0``;
-* **G** - share of the Validator's physical/context checks that support the proposed
-  origin;
+* **G** - precision-weighted share of the Validator's physical/context checks that
+  support the proposed origin (each check weighted by how often its support was right
+  on the calibration split, blueprint Section 12);
 * **Q** - data completeness of the window;
 * **D** - deliberation skipped: 1 on the "seen before" reuse path, else 0.
 
@@ -120,7 +121,8 @@ def history_H(
     return (num + m * prior) / (den + m)
 
 
-#: Which physical/context checks support each origin (weight = validation precision, kept at 1).
+#: Which physical/context checks support each origin. Each check's weight is its
+#: validation precision (``fit_check_weights``); unfitted, every weight is 1.
 _SUPPORT = {
     "data_quality": {
         "current_vs_power_identity": "broken",
@@ -129,40 +131,80 @@ _SUPPORT = {
         "nilm_residual": "mismatch",
     },
     "physical_event": {"neighborhood_share": "coherent"},
-    "adversarial": {"neighborhood_share": "isolated"},
+    "adversarial": {"neighborhood_share": "isolated", "replay_match": "match"},
 }
 
 
-def consistency_G(checks: list, proposed_origin: str | None) -> float:
-    """Share of visible checks that support the proposed origin (0..1)."""
-    if not checks:
+def _informative(checks: list) -> list[dict]:
+    """Checks that carry a pass/fail ``status`` (value-only facts cannot support)."""
+    return [c for c in checks or [] if c.get("status") is not None]
+
+
+def check_supports(check: dict, proposed_origin: str | None) -> bool:
+    """True when ``check``'s status is the one that supports ``proposed_origin``."""
+    expected = _SUPPORT.get(str(proposed_origin), {}).get(str(check.get("check", "")))
+    if expected is None:
+        return False
+    status = check.get("status")
+    return (
+        expected is True
+        or status == expected
+        or (expected == "mismatch" and status in ("mismatch", "broken"))
+    )
+
+
+def consistency_G(
+    checks: list, proposed_origin: str | None, weights: dict[str, float] | None = None
+) -> float:
+    """Precision-weighted share of informative checks that support the proposed origin.
+
+    Only checks with a ``status`` are considered (value-only facts such as the raw NILM
+    residual neither support nor contradict). ``weights`` maps a check name to its
+    validation precision (default 1 for every check). No informative check -> 0.5.
+    """
+    informative = _informative(checks)
+    if not informative:
         return 0.5
-    rules = _SUPPORT.get(str(proposed_origin), {})
-    supported = 0
-    considered = 0
-    for check in checks:
-        name = str(check.get("check", ""))
-        status = check.get("status")
-        considered += 1
-        if name in rules:
-            expected = rules[name]
-            if (
-                expected is True
-                or status == expected
-                or (expected == "mismatch" and status in ("mismatch", "broken"))
-            ):
-                supported += 1
-        # an origin-specific check that is present and passes counts as support
-        elif (
-            proposed_origin == "physical_event"
-            and name == "neighborhood_share"
-            and status == "coherent"
-        ):
-            supported += 1
-    return supported / considered if considered else 0.5
+    weights = weights or {}
+    num = den = 0.0
+    for check in informative:
+        weight = float(weights.get(str(check.get("check", "")), 1.0))
+        den += weight
+        if check_supports(check, proposed_origin):
+            num += weight
+    return num / den if den > 0 else 0.5
 
 
-def feature_row(signal: Signal, a_from_conf: float, *, base_rate: float | None = None) -> dict:
+def fit_check_weights(
+    signals: list[Signal], correct: np.ndarray, *, prior_strength: float = 2.0
+) -> dict[str, float]:
+    """Validation precision of each check: P(decision correct | check supports it).
+
+    Laplace-smoothed toward 0.5 (``prior_strength`` pseudo-counts) so a check seen a
+    handful of times does not get an extreme weight.
+    """
+    y = np.asarray(correct, dtype=float)
+    hits: dict[str, float] = {}
+    counts: dict[str, float] = {}
+    for signal, outcome in zip(signals, y, strict=True):
+        for check in _informative(signal.checks):
+            if check_supports(check, signal.proposed_origin):
+                name = str(check.get("check", ""))
+                counts[name] = counts.get(name, 0.0) + 1.0
+                hits[name] = hits.get(name, 0.0) + float(outcome)
+    return {
+        name: round((hits[name] + 0.5 * prior_strength) / (counts[name] + prior_strength), 4)
+        for name in counts
+    }
+
+
+def feature_row(
+    signal: Signal,
+    a_from_conf: float,
+    *,
+    base_rate: float | None = None,
+    check_weights: dict[str, float] | None = None,
+) -> dict:
     """One feature row from a signal and the calibrated A value.
 
     ``L_eff = (1 - D) * L`` so L is 0 when deliberation was skipped; ``H`` shrinks
@@ -175,7 +217,7 @@ def feature_row(signal: Signal, a_from_conf: float, *, base_rate: float | None =
         "L_eff": (1.0 - skipped)
         * convergence_L(signal.converged, signal.rounds_used, signal.r_max),
         "logit_H": _clip_logit(history_H(signal.histories, signal.proposed_origin, prior=prior)),
-        "G": consistency_G(signal.checks, signal.proposed_origin),
+        "G": consistency_G(signal.checks, signal.proposed_origin, check_weights),
         "Q": float(min(max(signal.completeness, 0.0), 1.0)),
         "D": skipped,
     }
@@ -218,6 +260,8 @@ class ConfidenceModel:
         self.a_prior = a_prior
         self.C = C
         self.calibrator = AccuracyCalibrator(prior=a_prior)
+        #: Per-check validation precision used to weight G (fitted with A).
+        self.check_weights: dict[str, float] = {}
         self.model: LogisticRegression | None = None
         self._constant: float | None = None
 
@@ -240,7 +284,9 @@ class ConfidenceModel:
         self.calibrator = AccuracyCalibrator(prior=self.a_prior).fit(
             [_signal_prob(s) for s in cal_signals], cal_y
         )
-        x = build_matrix(signals, self.calibrator)
+        # G's check weights come from the same (A) split, never from the beta split.
+        self.check_weights = fit_check_weights(cal_signals, cal_y)
+        x = build_matrix(signals, self.calibrator, self.check_weights)
         if len(np.unique(y)) < 2:
             # single-class fitting split: a constant model (f = the base rate)
             self.model = None
@@ -255,14 +301,14 @@ class ConfidenceModel:
             return np.full(len(signals), self._constant, dtype=float)
         if self.model is None:
             raise RuntimeError("ConfidenceModel.fit must be called first")
-        x = build_matrix(signals, self.calibrator)
+        x = build_matrix(signals, self.calibrator, self.check_weights)
         return self.model.predict_proba(x)[:, 1]
 
     @property
     def coefficients(self) -> dict[str, float]:
         if self.model is None:
             return {}
-        coefs = [self.model.intercept_[0], *self.model.coef_[0].tolist()]
+        coefs = [float(self.model.intercept_[0]), *self.model.coef_[0].tolist()]
         return dict(zip(["b0", *FEATURE_NAMES], coefs, strict=False))
 
     def coefficient_cis(
@@ -277,7 +323,7 @@ class ConfidenceModel:
         """Bootstrap ``1-alpha`` CIs for beta (resampling the fitting set)."""
         if self.model is None:
             return {}
-        x = build_matrix(signals, self.calibrator)
+        x = build_matrix(signals, self.calibrator, self.check_weights)
         y = np.asarray(y_correct, dtype=float)
         if len(y) == 0:
             return {}
@@ -297,19 +343,36 @@ class ConfidenceModel:
         }
 
 
-def build_matrix(signals: list[Signal], calibrator: AccuracyCalibrator) -> np.ndarray:
+def build_matrix(
+    signals: list[Signal],
+    calibrator: AccuracyCalibrator,
+    check_weights: dict[str, float] | None = None,
+) -> np.ndarray:
     rows = [
-        feature_row(s, calibrator.transform(_signal_prob(s)), base_rate=s.base_rate)
+        feature_row(
+            s,
+            calibrator.transform(_signal_prob(s)),
+            base_rate=s.base_rate,
+            check_weights=check_weights,
+        )
         for s in signals
     ]
     return pd.DataFrame(rows, columns=FEATURE_NAMES).to_numpy(dtype=float)
 
 
-def variance_inflation_factors(signals: list[Signal], calibrator: AccuracyCalibrator) -> dict:
-    """VIF per feature (``> 5`` signals problematic collinearity between features)."""
+def variance_inflation_factors(
+    signals: list[Signal],
+    calibrator: AccuracyCalibrator,
+    check_weights: dict[str, float] | None = None,
+) -> dict:
+    """VIF per feature (``> 5`` signals problematic collinearity between features).
+
+    A feature that is constant on the fitting set carries no information and has no
+    defined VIF; it is reported as ``None`` instead of a spurious 1.0 or infinity.
+    """
     if not signals:
         return {}
-    x = build_matrix(signals, calibrator)
+    x = build_matrix(signals, calibrator, check_weights)
     out: dict[str, float] = {}
     for j, name in enumerate(FEATURE_NAMES):
         others = np.delete(x, j, axis=1)
@@ -319,7 +382,10 @@ def variance_inflation_factors(signals: list[Signal], calibrator: AccuracyCalibr
         residual = target - design @ coef
         ss_res = float((residual**2).sum())
         ss_tot = float(((target - target.mean()) ** 2).sum())
-        r2 = 1.0 - ss_res / ss_tot if ss_tot > 0 else 0.0
+        if ss_tot <= 0:
+            out[name] = None
+            continue
+        r2 = 1.0 - ss_res / ss_tot
         out[name] = round(1.0 / (1.0 - r2), 4) if r2 < 1.0 else float("inf")
     return out
 
@@ -390,3 +456,38 @@ def risk_coverage_summary(cases: list[dict]) -> dict:
         "f_curve": risk_coverage(cases, "f"),
         "model_conf_curve": risk_coverage(cases, "model_conf"),
     }
+
+
+def _aurc(scores: np.ndarray, correct: np.ndarray) -> float:
+    """Area under the risk-coverage curve of one score (trapezoid over k/n)."""
+    order = np.argsort(-scores, kind="stable")
+    wrong = 1.0 - correct[order]
+    k = np.arange(1, len(wrong) + 1)
+    risk = np.cumsum(wrong) / k
+    return float(np.trapezoid(risk, k / len(wrong))) if len(wrong) > 1 else float(risk.sum())
+
+
+def risk_coverage_bootstrap(
+    cases: list[dict], *, n_boot: int = 1000, seed: int = 0, alpha: float = 0.05
+) -> dict:
+    """Bootstrap ``1-alpha`` CIs for the AURC of ``f``, of ``model_conf`` and their gap.
+
+    The difference is paired (same resample for both scores), so a CI of
+    ``auc_f - auc_model`` entirely below 0 is evidence that ``f`` ranks decisions
+    better than the model's own probability.
+    """
+    if len(cases) < 2:
+        return {}
+    f = np.array([c["f"] for c in cases], dtype=float)
+    m = np.array([c["model_conf"] for c in cases], dtype=float)
+    y = np.array([bool(c["correct"]) for c in cases], dtype=float)
+    rng = np.random.default_rng(seed)
+    draws = np.empty((n_boot, 3))
+    for b in range(n_boot):
+        idx = rng.integers(0, len(y), len(y))
+        af, am = _aurc(f[idx], y[idx]), _aurc(m[idx], y[idx])
+        draws[b] = (af, am, af - am)
+    lo = np.percentile(draws, 100 * alpha / 2, axis=0)
+    hi = np.percentile(draws, 100 * (1 - alpha / 2), axis=0)
+    names = ("auc_risk_f", "auc_risk_model_conf", "auc_diff_f_minus_model")
+    return {name: [round(float(lo[i]), 4), round(float(hi[i]), 4)] for i, name in enumerate(names)}

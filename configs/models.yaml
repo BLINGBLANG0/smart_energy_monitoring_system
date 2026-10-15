@@ -59,7 +59,7 @@ detectors:
   # Ensemble over calibrated members.
   ensemble:
     enabled: true
-    params: { method: stacked_logreg }
+    params: { method: robust_mean }   # mean of per-household robust z (stats fitted on train)
 
 classifier:
   # Type + origin classifier; TreeSHAP-friendly.

@@ -12,8 +12,8 @@
 param(
     [Parameter(Position = 0)]
     [ValidateSet(
-        "help", "install", "config-check", "data", "inject", "bench", "demo",
-        "test", "lint", "fmt", "env-up", "env-down", "clean"
+        "help", "install", "config-check", "data", "inject", "bench", "figures", "demo",
+        "ablation", "test", "test-all", "lint", "fmt", "env-up", "env-down", "clean"
     )]
     [string]$Task = "help"
 )
@@ -68,14 +68,17 @@ switch ($Task) {
 EnergyMind tasks:
   install       pip install -e .[dev]
   config-check  validate all configs/*.yaml
-  data          load, clean, quality mask, features
-  inject        generate the anomaly dataset and labels
-  bench         run the benchmark, write results/runs.jsonl
-  demo          ~20 cases through agents, confidence, routing, audit log
-  test          run unit tests
+  data          Steps 1-4: load, clean + quality mask, splits
+  inject        Steps 5-7: anomaly dataset + labels, features + NILM
+  bench         Step 8: 3-seed benchmark -> results/benchmark/runs.jsonl
+  figures       benchmark figures (results/figures/benchmark/)
+  demo          Steps 9-12: alerts -> agents -> f -> tiers -> audit log
+  ablation      rule-based agent ablation rows (results/agents/m7_ablation.json)
+  test          fast unit tests (no raw data needed)
+  test-all      every test, including the slow real-data ones
   lint          ruff check + format check
   fmt           ruff autofix + format
-  env-up        docker compose up -d (Postgres + pgvector)
+  env-up        docker compose up -d (Qdrant + optional Postgres audit log)
   env-down      docker compose down
   clean         remove build/test caches
 "@
@@ -84,11 +87,24 @@ EnergyMind tasks:
     "config-check" { Invoke-Py -m energymind.config }
     "env-up" { docker compose up -d }
     "env-down" { docker compose down }
-    "data" { Invoke-Py -m energymind.pipeline data }
-    "inject" { Invoke-Py -m energymind.pipeline inject }
-    "bench" { Invoke-Py -m energymind.pipeline bench }
-    "demo" { Invoke-Py -m energymind.pipeline demo }
+    "data" {
+        Invoke-Py -m energymind.io
+        Invoke-Py -m energymind.clean
+        Invoke-Py -m energymind.splits
+    }
+    "inject" {
+        Invoke-Py -m energymind.inject --prevalence 0.05 --seed 1
+        Invoke-Py -m energymind.features
+    }
+    "bench" { Invoke-Py -W ignore -m energymind.benchmark --prevalence 0.05 --seeds 1 2 3 }
+    "figures" { Invoke-Py -W ignore -m energymind.benchmark_plots --prevalence 0.05 --seed 1 }
+    "demo" {
+        Invoke-Py -W ignore -m energymind.pipeline --case-source alerts --output-json results/decision/m8_decision.json
+        Invoke-Py -W ignore -m energymind.pipeline --case-source events --output-json results/decision/m8_decision_events.json
+    }
+    "ablation" { Invoke-Py scripts/m7_ablation.py --modes rule --cases 20 }
     "test" { Invoke-Py -m pytest }
+    "test-all" { Invoke-Py -m pytest -m "slow or not slow" }
     "lint" {
         Invoke-Py -m ruff check src tests
         Invoke-Py -m ruff format --check src tests

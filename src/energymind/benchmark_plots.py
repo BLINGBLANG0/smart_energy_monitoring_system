@@ -5,7 +5,7 @@ Styled after ``eda_plots``: same paper rcParams, Okabe-Ito palette, PNG + PDF at
 
 Two entry points:
 
-* :func:`generate_from_runs` reads ``results/runs.jsonl`` and draws the
+* :func:`generate_from_runs` reads ``results/benchmark/runs.jsonl`` and draws the
   leaderboard, the risk/recall trade-off and the recall breakdowns (no recompute);
 * :func:`build_gallery` re-runs one ``(prevalence, seed)`` to draw score
   distributions, PR curves and the classifier diagnostics.
@@ -35,7 +35,8 @@ W2 = base.W2
 FAMILY_COLORS = {"unsupervised": BLUE, "ensemble": GREEN, "supervised": VERM}
 SUPERVISED = {"supervised"}
 ENSEMBLE = {"ensemble"}
-RUNS_PATH = "results/runs.jsonl"
+RUNS_PATH = "results/benchmark/runs.jsonl"
+FIGURES_DIR = "results/figures/benchmark"
 
 
 def _family(model: str) -> str:
@@ -279,10 +280,14 @@ def _reliability(proba: np.ndarray, correct: np.ndarray, n_bins: int = 10):
 
 def prepare_run(settings: Settings, *, prevalence: float = 0.05, seed: int = 1) -> dict:
     """Compute one injected run's scores and classifier diagnostics for plotting."""
-    from energymind.benchmark import DEFAULT_DETECTORS, DETECTOR_FACTORIES, LABELLED_DETECTORS
+    from energymind.benchmark import (
+        DEFAULT_DETECTORS,
+        DETECTOR_FACTORIES,
+        LABELLED_DETECTORS,
+        evaluation_parts,
+    )
     from energymind.classify import EventClassifier, build_event_dataset
     from energymind.detect.supervised import SupervisedDetector
-    from energymind.splits import assign_temporal
 
     clean_df = clean.load_baseline(settings)
     engineered = features.engineer_features(clean_df, features.train_end_of(settings))
@@ -290,8 +295,8 @@ def prepare_run(settings: Settings, *, prevalence: float = 0.05, seed: int = 1) 
     injected, labels = inject.inject_all(clean_df, settings, prevalence, seed)
     frame = features.build_features(injected, settings, nilm_model=nilm_model)
     events = evaluate.expand_events(labels)
-    split = assign_temporal(frame, settings.data)
-    parts = {n: frame[split == n] for n in ("train", "val", "test")}
+    # same protocol as the benchmark: hold-out households never reach fit
+    parts = evaluation_parts(frame, settings)
 
     scores: dict[str, pd.Series] = {}
     for name in DEFAULT_DETECTORS:
@@ -343,7 +348,7 @@ def build_gallery(
     settings: Settings, *, prevalence: float = 0.05, seed: int = 1, out_dir=None
 ) -> dict:
     """Re-run one prevalence/seed and draw the score/PR/classifier figures."""
-    figures = io.resolve(out_dir) if out_dir else io.resolve("results/figures")
+    figures = io.resolve(out_dir) if out_dir else io.resolve(FIGURES_DIR)
     data = prepare_run(settings, prevalence=prevalence, seed=seed)
     fig_score_distributions(data["frame"], data["scores"], data["events"], figures)
     fig_pr_curves(data["frame"], data["scores"], data["events"], figures)
@@ -355,6 +360,7 @@ def build_gallery(
 
 
 def run_all(settings: Settings, *, prevalence: float, seed: int, out_dir=None) -> list[str]:
+    out_dir = io.resolve(out_dir or FIGURES_DIR)
     plt.close("all")
     runs = load_runs()
     names = generate_from_runs(runs, out_dir)
@@ -376,7 +382,7 @@ def main(argv: list[str] | None = None) -> int:
     print("Benchmark figures complete")
     for name in names:
         print(f"  {name}")
-    print(f"  figures -> {io.resolve('results/figures')}")
+    print(f"  figures -> {io.resolve(FIGURES_DIR)}")
     return 0
 
 

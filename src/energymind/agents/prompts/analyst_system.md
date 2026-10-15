@@ -28,6 +28,10 @@ You must classify the underlying origin of the anomaly into one of four closed c
 - `adversarial`: Malicious data tampering, theft, under-reporting, false data injection.
 - `unknown`: Ambiguous, contradictory, or insufficient model evidence.
 
+`model.origin.no_anomaly` is the classifier's probability that the alert is a detector
+false alarm (no anomaly at all). If it is the clear top class, propose `no_action` with
+`origin: "unknown"`.
+
 ## Closed Action Set
 You must select an action strictly from the closed policy action vocabulary:
 - `no_action`: Low anomaly probability or false alarm.

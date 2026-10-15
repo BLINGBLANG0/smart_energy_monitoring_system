@@ -104,3 +104,32 @@ def test_tree_shap_top_returns_k_signed_features():
     assert all(isinstance(name, str) and isinstance(value, float) for name, value in top)
     # the informative feature must appear in the top 3
     assert "a" in [name for name, _ in top]
+
+
+def test_der_explanation_covers_ev_charging_and_pv():
+    ev_window = pd.DataFrame({"ev_load_kw": [11.0, 11.0], "solar_generation_kw": [0.0, 0.0]})
+    check = explain.der_explanation(ev_window, observed=15.0, expected=3.0)
+    assert check["status"] == "explains_deviation" and check["source"] == "ev_charging"
+    idle = ev_window.assign(ev_load_kw=0.0)
+    assert explain.der_explanation(idle, 15.0, 3.0)["status"] == "absent"
+    pv_window = pd.DataFrame({"ev_load_kw": [0.0], "solar_generation_kw": [4.0]})
+    assert explain.der_explanation(pv_window, 0.5, 4.0)["status"] == "explains_deviation"
+    assert explain.der_explanation(pd.DataFrame({"x": [1]}), 1.0, 0.0) is None
+
+
+def test_replay_check_detects_a_verbatim_copy_of_last_week():
+    ts = pd.date_range("2020-11-01", periods=48 * 9, freq="30min", tz="UTC")
+    rng = np.random.default_rng(0)
+    frame = pd.DataFrame(
+        {"household_id": "H", "ts_utc": ts, "active_power_kw": 2.0 + rng.random(len(ts))}
+    )
+    copied = frame.copy()
+    block = slice(48 * 8, 48 * 8 + 10)
+    copied.loc[copied.index[block], "active_power_kw"] = frame["active_power_kw"].to_numpy()[
+        48 * 1 : 48 * 1 + 10
+    ]
+    window = copied.iloc[block]
+    assert explain.replay_check(window, copied, "H")["status"] == "match"
+    natural = frame.iloc[block]
+    assert explain.replay_check(natural, frame, "H")["status"] == "no_match"
+    assert explain.replay_check(frame.iloc[:5], frame, "H") is None  # no past week

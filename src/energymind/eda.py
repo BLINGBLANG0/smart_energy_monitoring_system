@@ -6,7 +6,7 @@ data_report.md`` can be regenerated from the data at any time::
     python -m energymind.eda
 
 The nine figures listed in the blueprint (Section 5) are written to
-``results/figures/``; the report references them.
+``results/figures/eda/``; the report references them.
 """
 
 # ruff: noqa: E501  (long caption / label strings)
@@ -539,10 +539,12 @@ def run(settings: Settings | None = None) -> list[Finding]:
     findings = compute_findings(df, raw)
     observations = compute_observations(fx, splits)
 
-    figures_dir = io.resolve("results/figures")
+    figures_dir = io.resolve("results/figures/eda")
     eda_plots.generate_all(fx, raw, labels, settings, figures_dir)
 
-    report = render_report(findings, figures_rel="../results/figures", observations=observations)
+    report = render_report(
+        findings, figures_rel="../results/figures/eda", observations=observations
+    )
     report_path = io.resolve("docs/data_report.md")
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text(report, encoding="utf-8")
@@ -563,7 +565,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  {f.code}: {f.title}")
         for label, value in f.metrics:
             print(f"       {label}: {value}")
-    print(f"  wrote figures -> {io.resolve('results/figures')}")
+    print(f"  wrote figures -> {io.resolve('results/figures/eda')}")
     print(f"  wrote report  -> {io.resolve('docs/data_report.md')}")
     return 0
 

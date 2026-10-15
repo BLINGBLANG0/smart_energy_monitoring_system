@@ -299,7 +299,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--output-json",
-        default="results/m7_real_llm_smoke.json",
+        default="results/agents/m7_real_llm_smoke.json",
         help="Output path for sanitized smoke results",
     )
     args = parser.parse_args()

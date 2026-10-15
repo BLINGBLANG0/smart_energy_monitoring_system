@@ -57,7 +57,22 @@ drove the error".
 * `baseline_deviation` — observed vs expected kW, robust z;
 * `current_vs_power_identity` — max relative identity residual (broken if > 1e-2);
 * `neighborhood_share` — coherence across households (coherent if ≥ 40%);
-* `nilm_residual_total` and `sub_meter_share_cooling`.
+* `nilm_residual_total` and `sub_meter_share_cooling` (values only, no pass/fail);
+* `der_load` — does measured **EV charging** (positive deviation) or **PV generation**
+  (negative deviation) cover at least half of the baseline deviation
+  (`explains_deviation` / `absent`; finding O2). Without it, every EV charging burst
+  looks like an anomaly to a household baseline;
+* `replay_match` — share of the window's readings that are **identical to the same
+  household one week earlier** (`match` if ≥ 90%; near-zero readings ignored). Natural
+  load never repeats to the last digit, a replay attack copies a past block verbatim:
+  on the 5%/seed-1 run it matches 9 of 10 injected replays and none of the other 14
+  types. Computed against the household's own history in
+  `agent_pipeline._evidence_with_replay`.
+
+The Validator turns these into evidence items (`der.explained_load`,
+`sensor.replay_match`) and rules: a DER-explained deviation with intact identities is
+dismissed (`no_action`); a verbatim replay with intact identities is
+`adversarial` → `investigate_tampering`.
 
 `window_facts` adds the surrounding context: the household's own
 **neighbouring-interval** median (2 h before/after), the **neighbourhood median**,

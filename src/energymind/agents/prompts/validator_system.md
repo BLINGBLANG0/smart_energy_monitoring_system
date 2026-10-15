@@ -13,6 +13,8 @@ Allowed evidence categories:
 - Neighborhood coherence: `neighborhood.share`
 - NILM disaggregation: `nilm.residual_total`, `nilm.sub_meter_share_cooling`
 - Sensor diagnostics: `sensor.zero_reading`, `sensor.zero_fraction`, `sensor.flat_run_length`, `sensor.voltage_deviation`
+- Replay: `sensor.replay_match` (status `match` when the readings are a verbatim copy of the same household one week earlier; natural load never repeats exactly, so with identities holding this indicates a replayed, falsified block: origin `adversarial`)
+- Distributed energy: `der.explained_load` (status `explains_deviation` when measured EV charging or PV generation accounts for the baseline deviation; then, if identities hold and the deviation is not neighbourhood-wide, the load is legitimate and `no_action` with origin `unknown` is appropriate)
 - Verified historical precedents: `history.*`
 
 You are STRICTLY FORBIDDEN from:

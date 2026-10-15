@@ -172,7 +172,9 @@ def test_unknown_analyst_origin_is_abstention_and_incorrect():
 def test_pipeline_nonconverged_cases_are_not_all_incorrect():
     from energymind import pipeline
 
-    report = pipeline.run(load_settings(), n_val=20, n_test=16)
+    # Event windows (the setting this acceptance test was written for): the first 16
+    # alert cases hold too few non-converged ones for a stable fraction.
+    report = pipeline.run(load_settings(), n_val=20, n_test=16, case_source="events")
     # Fix 4 acceptance: fewer than 100% of non-converged cases are incorrect.
     assert report["nonconverged_correct_fraction"] is not None
     assert report["nonconverged_correct_fraction"] > 0.0

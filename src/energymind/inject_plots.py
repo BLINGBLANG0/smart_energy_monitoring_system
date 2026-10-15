@@ -32,6 +32,9 @@ VARIANT_ORDER = ["naive", "consistent"]
 PAD_H = 3  # hours of context shown around an event
 TOL = 1e-2  # identity tolerance
 
+#: Where the gallery figures are written.
+FIGURES_DIR = "results/figures/injection"
+
 
 def _window(baseline, injected, event, pad_h: int = PAD_H):
     """Baseline and injected active-power series around a single event."""
@@ -247,7 +250,7 @@ def run(settings: Settings | None = None, *, prevalence: float = 0.05, seed: int
     settings = settings or load_settings()
     baseline = clean.load_baseline(settings)
     injected, labels = inject.inject_all(baseline, settings, prevalence, seed)
-    figures = io.resolve(out_dir) if out_dir else io.resolve("results/figures")
+    figures = io.resolve(out_dir) if out_dir else io.resolve(FIGURES_DIR)
     return generate_all(baseline, injected, labels, prevalence, seed, figures), labels, injected
 
 
@@ -264,7 +267,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  events  : {len(labels)}")
     for name in names:
         print(f"  figure  : {name}")
-    print(f"  figures -> {io.resolve('results/figures')}")
+    print(f"  figures -> {io.resolve(FIGURES_DIR)}")
     return 0
 
 

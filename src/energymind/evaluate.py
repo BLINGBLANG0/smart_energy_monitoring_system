@@ -359,6 +359,7 @@ def evaluate(
     precision = in_event_alert / n_alerts if n_alerts else 0.0
     f1 = _f1(precision, recall)
     pr_auc = float(average_precision_score(in_event, sc))
+    vus = vus_pr(frame, sc, events)
 
     def _by(column: str) -> dict[str, float]:
         grouped = detected.groupby(column)["detected"].mean()
@@ -372,6 +373,7 @@ def evaluate(
         "alert_precision": round(precision, 4),
         "event_f1": round(f1, 4),
         "pr_auc": round(pr_auc, 4),
+        "vus_pr": round(vus, 4),
         "fa_per_household_week": round(false_alarms / (n_households * weeks), 4),
         "latency_median": round(float(detected["latency"].median()), 2)
         if detected["latency"].notna().any()
@@ -384,6 +386,64 @@ def evaluate(
         "recall_by_length": _recall_by_length(detected, events),
     }
     return metrics, detected
+
+
+# --------------------------------------------------------------------------- #
+# VUS-PR (TSB-AD recommendation)
+# --------------------------------------------------------------------------- #
+
+
+def _distance_to_event(frame: pd.DataFrame, events: pd.DataFrame) -> np.ndarray:
+    """Per row: distance in intervals to the nearest event row of its household (0 inside)."""
+    core = point_labels(frame, events, pd.Timedelta(0)).to_numpy()
+    hh = frame[HOUSEHOLD_COL].to_numpy()
+    ts = _time_array(frame)
+    steps = (ts - ts.min()) / np.timedelta64(30, "m")
+    dist = np.full(len(frame), np.inf)
+    for household in np.unique(hh):
+        rows = np.flatnonzero(hh == household)
+        event_steps = np.sort(steps[rows][core[rows]])
+        if not event_steps.size:
+            continue
+        pos = np.searchsorted(event_steps, steps[rows])
+        left = event_steps[np.clip(pos - 1, 0, event_steps.size - 1)]
+        right = event_steps[np.clip(pos, 0, event_steps.size - 1)]
+        dist[rows] = np.minimum(np.abs(steps[rows] - left), np.abs(right - steps[rows]))
+    return dist
+
+
+def _soft_average_precision(scores: np.ndarray, weights: np.ndarray) -> float:
+    """Average precision with soft (0..1) labels: precision@k = sum(w_top) / k."""
+    total = float(weights.sum())
+    if total <= 0:
+        return 0.0
+    order = np.argsort(-scores, kind="stable")
+    cum = np.cumsum(weights[order])
+    precision = cum / np.arange(1, len(cum) + 1)
+    recall = cum / total
+    return float(np.sum(np.diff(np.concatenate([[0.0], recall])) * precision))
+
+
+def vus_pr(frame: pd.DataFrame, scores, events: pd.DataFrame, max_buffer: int = 4) -> float:
+    """Volume under the PR surface (Paparrizos et al., 2022), simplified.
+
+    For each buffer length ``l = 0..max_buffer`` (intervals) the labels are extended
+    around every event with a soft ramp ``sqrt(1 - d / (l + 1))`` for rows at distance
+    ``d <= l``, and the soft-label average precision is computed; VUS-PR is the mean
+    over ``l``. It is threshold-free and, unlike point-adjusted F1, does not reward a
+    single lucky alert inside a long event.
+    """
+    sc = np.asarray(scores, dtype=float)
+    finite = sc[np.isfinite(sc)]
+    sc = np.where(np.isfinite(sc), sc, (finite.min() - 1.0) if finite.size else 0.0)
+    dist = _distance_to_event(frame, events)
+    if not np.isfinite(dist).any():
+        return 0.0
+    values = []
+    for buffer in range(max_buffer + 1):
+        weights = np.where(dist <= buffer, np.sqrt(np.clip(1 - dist / (buffer + 1), 0, 1)), 0.0)
+        values.append(_soft_average_precision(sc, weights))
+    return float(np.mean(values))
 
 
 # --------------------------------------------------------------------------- #

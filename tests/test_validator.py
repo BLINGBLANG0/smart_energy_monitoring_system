@@ -1042,3 +1042,72 @@ def test_hydrate_historical_case_with_audit_log(tmp_path):
     assert summary.anomaly_id == "A100"
     assert summary.resolution == "meter_recalibrated"
     assert summary.outcome == "verified"
+
+
+# --------------------------------------------------------------------------- #
+# Distributed-energy explanation (finding O2)
+# --------------------------------------------------------------------------- #
+
+
+def _der_record(der_status: str, *, identity: str = "holds", share: float = 0.1) -> dict:
+    return {
+        "anomaly_id": "CASE_DER",
+        "household_id": "HH_00053",
+        "t_start": "2020-11-01T11:00:00Z",
+        "t_end": "2020-11-01T11:30:00Z",
+        "evidence": [
+            {
+                "check": "baseline_deviation",
+                "observed_kw": 18.5,
+                "expected_kw": 3.0,
+                "z": 30.0,
+                "status": "anomalous",
+            },
+            {"check": "current_vs_power_identity", "rel_residual": 0.0, "status": identity},
+            {
+                "check": "neighborhood_share",
+                "value": share,
+                "status": "coherent" if share >= 0.4 else "isolated",
+            },
+            {
+                "check": "der_load",
+                "source": "ev_charging",
+                "der_kw": 11.3,
+                "deviation_kw": 15.5,
+                "status": der_status,
+            },
+        ],
+    }
+
+
+def test_validator_dismisses_a_deviation_explained_by_ev_charging():
+    view = build_validator_view(_der_record("explains_deviation"))
+    assert view.evidence.get("der.explained_load").status == "explains_deviation"
+    proposal = RuleBasedValidator().propose(view, round=1)
+    assert proposal.action == Action.NO_ACTION
+    assert proposal.origin == DecisionOrigin.UNKNOWN
+    assert "der.explained_load" in proposal.evidence_ids
+
+
+def test_der_does_not_override_physics_or_coherence():
+    broken = RuleBasedValidator().propose(
+        build_validator_view(_der_record("explains_deviation", identity="broken")), round=1
+    )
+    assert broken.origin == DecisionOrigin.DATA_QUALITY
+    coherent = RuleBasedValidator().propose(
+        build_validator_view(_der_record("explains_deviation", share=0.8)), round=1
+    )
+    assert coherent.origin == DecisionOrigin.PHYSICAL_EVENT
+    absent = RuleBasedValidator().propose(build_validator_view(_der_record("absent")), round=1)
+    assert absent.action != Action.NO_ACTION
+
+
+def test_validator_flags_a_replayed_block_as_adversarial():
+    record = _der_record("absent")
+    record["evidence"].append(
+        {"check": "replay_match", "lag_h": 168.0, "identical_share": 1.0, "status": "match"}
+    )
+    proposal = RuleBasedValidator().propose(build_validator_view(record), round=1)
+    assert proposal.origin == DecisionOrigin.ADVERSARIAL
+    assert proposal.action == Action.INVESTIGATE_TAMPERING
+    assert "sensor.replay_match" in proposal.evidence_ids

@@ -115,7 +115,9 @@ def test_coefficients_have_bootstrap_cis_and_vif_is_reported():
         assert lo <= hi
     vif = variance_inflation_factors(signals, model.calibrator)
     assert set(vif) == set(FEATURE_NAMES)
-    assert all(value >= 1.0 for value in vif.values())
+    # constant features (no history, no checks, no reuse here) have no defined VIF
+    assert vif["D"] is None and vif["Q"] is None
+    assert all(value >= 1.0 for value in vif.values() if value is not None)
 
 
 def test_history_H_shrinks_toward_prior():
@@ -197,3 +199,58 @@ def test_risk_coverage_is_empty_safe():
     summary = risk_coverage_summary([])
     assert summary["auc_risk_f"] == 0.0
     assert summary["auc_risk_model_conf"] == 0.0
+
+
+def _check(name, status):
+    return {"check": name, "status": status}
+
+
+def test_consistency_G_ignores_value_only_checks_and_uses_weights():
+    from energymind.confidence import consistency_G
+
+    checks = [
+        _check("baseline_deviation", "anomalous"),
+        _check("current_vs_power_identity", "holds"),
+        {"check": "nilm_residual_total", "value": 0.3},  # no status: not counted
+    ]
+    assert consistency_G(checks, "data_quality") == 0.5
+    weighted = consistency_G(
+        checks, "data_quality", {"baseline_deviation": 0.9, "current_vs_power_identity": 0.1}
+    )
+    assert weighted == pytest.approx(0.9)
+    assert consistency_G([{"check": "x", "value": 1}], "data_quality") == 0.5
+
+
+def test_check_weights_are_smoothed_precisions():
+    from energymind.confidence import fit_check_weights
+
+    support = [_check("neighborhood_share", "coherent")]
+    signals = [
+        Signal(
+            model_conf=0.9,
+            converged=True,
+            rounds_used=1,
+            proposed_origin="physical_event",
+            checks=support,
+        )
+        for _ in range(4)
+    ]
+    weights = fit_check_weights(signals, np.array([1, 1, 1, 0], dtype=float))
+    assert weights["neighborhood_share"] == pytest.approx((3 + 1) / (4 + 2), abs=1e-4)
+
+
+def test_risk_coverage_bootstrap_gives_ordered_cis():
+    from energymind.confidence import risk_coverage_bootstrap
+
+    rng = np.random.default_rng(0)
+    cases = []
+    for _ in range(80):
+        correct = bool(rng.random() < 0.7)
+        cases.append(
+            {"f": 0.8 if correct else 0.2, "model_conf": float(rng.random()), "correct": correct}
+        )
+    ci = risk_coverage_bootstrap(cases, n_boot=200)
+    for lo, hi in ci.values():
+        assert lo <= hi
+    # f separates right from wrong perfectly here, so it beats the random model score
+    assert ci["auc_diff_f_minus_model"][1] < 0

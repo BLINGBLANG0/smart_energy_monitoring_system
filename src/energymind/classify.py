@@ -35,6 +35,8 @@ AGG_COLUMNS = [
 ]
 #: Columns aggregated by max (physics residuals + neighbourhood share).
 MAX_COLUMNS = ["r_S", "r_VI", "r_E", "r_PF"]
+#: Label columns copied to ``meta`` (for scoring only) when the windows carry them.
+META_LABEL_COLUMNS = ["household_id", "type", "origin", "severity", "variant", "scope"]
 
 
 # --------------------------------------------------------------------------- #
@@ -49,8 +51,15 @@ def build_event_dataset(
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Return ``(X, meta)``: one row per anomaly_id with aggregated features.
 
-    ``events`` is the expanded per-household frame (``evaluate.expand_events``),
-    and ``scores`` maps a detector name to its per-row score.
+    ``events`` is the expanded per-household frame (``evaluate.expand_events``) or
+    any frame of case windows with ``anomaly_id``/``household_id``/``t_start``/``t_end``
+    (e.g. detector alert segments, which carry no labels); ``scores`` maps a detector
+    name to its per-row score.
+
+    Every feature is computed from the observed window only. The event's label
+    columns (``scope``, the number of households the injector touched, ``type``,
+    ``origin``) are copied to ``meta`` for scoring and never enter ``X`` -- coherence
+    across households reaches the model only through the observed ``neigh_share``.
     """
     scores = scores or {}
     frame = frame.assign(
@@ -80,20 +89,12 @@ def build_event_dataset(
         info = group.iloc[0]
         duration = (info["t_end"] - info["t_start"]).total_seconds() / 3600.0
         row["duration_h"] = float(duration)
-        row["scope_neighbourhood"] = float(info["scope"] == "neighborhood")
-        row["n_households"] = float(group[HOUSEHOLD_COL].nunique())
         feature_rows.append(row)
-        meta_rows.append(
-            {
-                "anomaly_id": anomaly_id,
-                "type": info["type"],
-                "origin": info["origin"],
-                "severity": info["severity"],
-                "variant": info["variant"],
-                "scope": info["scope"],
-                "t_start": info["t_start"],
-            }
-        )
+        meta = {"anomaly_id": anomaly_id, "t_start": info["t_start"]}
+        for column in META_LABEL_COLUMNS:
+            if column in group.columns:
+                meta[column] = info[column]
+        meta_rows.append(meta)
     return pd.DataFrame(feature_rows), pd.DataFrame(meta_rows)
 
 

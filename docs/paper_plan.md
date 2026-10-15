@@ -148,8 +148,9 @@ sentence + Phase-2 pointer (FCL).
   * **Tab. 11** learned confidence coefficients β.
   * **Tab. 12** human-review summary (escalated, approved, rejected, pending).
 * **9.5 Agent ablation.**
-  * **Tab. 13** rule-based vs LLM rows (`results/m7_ablation.json`): converged %,
-    rounds, fallback rate, action agreement.
+  * **Tab. 13** rule-based vs LLM rows (`results/agents/m7_ablation.json`, `summary_by_mode`):
+    accuracy, converged %, rounds, fallback rate, latency. Rule rows exist (40 cases);
+    LLM rows need `scripts/m7_ablation.py --modes rule llm` against an endpoint.
 
 > All 9.x results are marked **preliminary** until seeds and the test set are frozen.
 
@@ -191,7 +192,7 @@ EWC; Du) + fill the two blocked ScienceDirect entries.
 
 ## Figure inventory
 
-**Existing (33 PNGs, `results/figures/`):** 19 EDA + 8 injection + 6 benchmark.
+**Existing (`results/figures/{eda,injection,benchmark}/`):** 19 EDA + 8 injection + 6 benchmark.
 **Still needed (to create):**
 
 | # | Figure | Source / how |
@@ -200,10 +201,13 @@ EWC; Du) + fill the two blocked ScienceDirect entries.
 | 16–18 | Deliberation loop, routing diagram, review card | schematics (draw/export) |
 | 19 | Evaluation pipeline | schematic |
 | 25 | Explanation reliability histogram | plot from `explain.explain_case` over N cases |
-| 26 | Risk–coverage curve (f vs model prob) | plot `confidence.risk_coverage_summary` |
-| 27 | Reliability diagram + ECE | plot `confidence.reliability_curve` |
-| 28 | Tier distribution + human review summary | bar chart from `pipeline.run` output |
-| — | M8 figures are printed by `notebooks/05_decision_demo.ipynb` today; promote to saved PNGs |
+
+**Done (saved by `notebooks/05_decision_demo.ipynb` to `results/figures/decision/`, PNG + PDF):**
+Fig. 26 `decision_risk_coverage` (f vs model prob, alerts and oracle windows, bootstrap
+CIs) · Fig. 27 `decision_calibration` (reliability + ECE with bin counts) · Fig. 28
+`decision_escalation` (tier outcomes + f vs thresholds) · new `decision_operator_sim`
+(simulated operators × routing strategies, Tab. 12) · new `decision_coefficients`
+(β with bootstrap CIs, Tab. 11).
 
 Regenerate all existing figures:
 

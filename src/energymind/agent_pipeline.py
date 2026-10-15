@@ -430,12 +430,25 @@ def _argmax(probs: dict | None) -> str | None:
     return str(max(probs, key=lambda key: probs[key]))
 
 
+def _evidence_with_replay(window, frame, household_id: str) -> list[dict]:
+    """Window evidence checks plus the 7-day replay check against the household's past."""
+    from energymind import explain
+
+    checks = explain.evidence_checks(window)
+    own = window[window["household_id"] == household_id]
+    replay = explain.replay_check(own, frame, household_id) if not own.empty else None
+    if replay is not None:
+        checks.append(replay)
+    return checks
+
+
 def _build_record(
     frame,
     events,
     anomaly_id: str,
     detector_scores,
     classification: dict | None = None,
+    detector_name: str = "rules",
 ) -> dict:
     """Assemble a §9 record from the window, the detector and the classifier.
 
@@ -486,13 +499,13 @@ def _build_record(
         "origin_pred": _argmax(origin_probs),
         "signature": [float(v) for v in signature],
         "detection": {
-            "model": "rules",
+            "model": detector_name,
             "score": round(float(scores.max()), 4),
             "p_anomaly": round(float(scores.mean()), 4),
         },
         "classification": classification_block,
         "explanation": {"shap_top": [], "lime_top": [], "reliability": None},
-        "evidence": explain.evidence_checks(window),
+        "evidence": _evidence_with_replay(window, frame, str(info["household_id"])),
         "facts": explain.window_facts(
             window, frame, info["household_id"], window["ts_utc"].iloc[0], window["ts_utc"].iloc[-1]
         ),

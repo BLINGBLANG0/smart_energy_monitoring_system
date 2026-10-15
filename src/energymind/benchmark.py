@@ -3,8 +3,12 @@
 For each ``(prevalence, seed)`` it builds the injected feature table, fits every
 detector on the training rows, chooses the alert threshold on validation at the
 fixed false-alarm budget, then evaluates on the temporal test split and on the
-household hold-out. The supervised classifier is trained on train events and
-scored on test events. Every result is appended to ``results/runs.jsonl``.
+household hold-out. The three hold-out households are excluded from fitting and
+thresholding (train/val) and from the temporal test split; the hold-out score
+covers their **test months only**, so it measures generalisation to unseen
+households without re-scoring months a detector was trained on. The supervised
+classifier is trained on train events and scored on test events. Every result is
+appended to ``results/benchmark/runs.jsonl``.
 
     python -m energymind.benchmark --prevalence 0.05 --seeds 1
 """
@@ -15,6 +19,7 @@ import argparse
 import hashlib
 import json
 import subprocess
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -30,12 +35,16 @@ from energymind.detect.matrix_profile import MatrixProfileDetector
 from energymind.detect.pyod_models import ECODDetector
 from energymind.detect.robust_z import RobustZ
 from energymind.detect.rules import Rules
+from energymind.detect.seasonal_naive import SeasonalNaive
 from energymind.detect.supervised import SupervisedDetector
 from energymind.splits import assign_temporal
 
 DETECTOR_FACTORIES = {
     "robust_z": lambda s: RobustZ(),
     "rules": lambda s: Rules(),
+    "seasonal_naive": lambda s: SeasonalNaive(
+        season=int(s.models.detectors["seasonal_naive"].params.get("season", 48))
+    ),
     "iforest": lambda s: IsolationForestDetector(
         n_estimators=int(s.models.detectors["iforest"].params.get("n_estimators", 200))
     ),
@@ -52,6 +61,7 @@ LABELLED_DETECTORS = {"supervised"}
 DEFAULT_DETECTORS = [
     "robust_z",
     "rules",
+    "seasonal_naive",
     "iforest",
     "ecod",
     "matrix_profile",
@@ -106,27 +116,50 @@ def _split_frames(frame: pd.DataFrame, cfg) -> dict[str, pd.DataFrame]:
     return {name: frame[labels == name] for name in ("train", "val", "test")}
 
 
+def holdout_households(settings: Settings) -> set[str]:
+    """The household hold-out written by Step 4 (``data/splits.json``)."""
+    payload = json.loads(io.resolve(settings.data.paths.splits_file).read_text())
+    return set(payload["holdout_households"])
+
+
+def evaluation_parts(
+    frame: pd.DataFrame, settings: Settings, holdout: set[str] | None = None
+) -> dict[str, pd.DataFrame]:
+    """``train`` / ``val`` / ``test`` on the train-val households + ``holdout``.
+
+    The hold-out households never reach ``fit`` or threshold selection, and their
+    score (``holdout``) covers the **test months only**.
+    """
+    holdout = holdout_households(settings) if holdout is None else holdout
+    in_hold = frame[io.HOUSEHOLD_COL].isin(holdout)
+    parts = _split_frames(frame[~in_hold], settings.data)
+    parts["holdout"] = _split_frames(frame[in_hold], settings.data)["test"]
+    return parts
+
+
 def _score_detector(
     detector, frame: pd.DataFrame, events: pd.DataFrame, settings: Settings
 ) -> tuple[pd.Series, dict]:
     """Fit on train; threshold on val; return global / per-household / oracle results."""
-    parts = _split_frames(frame, settings.data)
+    parts = evaluation_parts(frame, settings)
     detector.fit(parts["train"])
+    started = time.perf_counter()
     scores = detector.score(frame)
+    elapsed_ms = 1000.0 * (time.perf_counter() - started)
+    span_days = (frame[io.UTC_COL].max() - frame[io.UTC_COL].min()) / pd.Timedelta(days=1)
+    household_days = max(frame[io.HOUSEHOLD_COL].nunique() * span_days, 1e-9)
+    inference_ms = round(elapsed_ms / household_days, 4)
 
     budget = settings.models.evaluation.false_alarm_budget_per_household_week
     tol = settings.models.evaluation.tolerance_intervals
-    val, test = parts["val"], parts["test"]
+    val, test, hold = parts["val"], parts["test"], parts["holdout"]
 
     def metrics(subset, threshold):
-        return evaluate.evaluate(subset, scores.loc[subset.index], events, threshold, budget, tol)[
-            0
-        ]
-
-    holdout = set(
-        json.loads(io.resolve(settings.data.paths.splits_file).read_text())["holdout_households"]
-    )
-    hold = frame[frame[io.HOUSEHOLD_COL].isin(holdout)]
+        result = evaluate.evaluate(
+            subset, scores.loc[subset.index], events, threshold, budget, tol
+        )[0]
+        result["inference_ms_per_household_day"] = inference_ms
+        return result
 
     # global: event-F1-optimal threshold within the false-alarm budget
     thr = evaluate.select_threshold(val, scores.loc[val.index], events, budget, tol)
@@ -202,12 +235,12 @@ def run(
     include_classifier: bool = True,
     runs_path: Path | None = None,
 ) -> pd.DataFrame:
-    """Run the benchmark grid and append results to ``results/runs.jsonl``."""
+    """Run the benchmark grid and append results to ``results/benchmark/runs.jsonl``."""
     settings = settings or load_settings()
     prevalences = prevalences or list(settings.models.evaluation.prevalences)
     seeds = seeds or list(settings.models.evaluation.seeds)
     names = detectors or DEFAULT_DETECTORS
-    runs_path = runs_path or io.resolve("results/runs.jsonl")
+    runs_path = runs_path or io.resolve("results/benchmark/runs.jsonl")
 
     clean_df = clean.load_baseline(settings)
     engineered = features.engineer_features(clean_df, features.train_end_of(settings))
@@ -339,7 +372,7 @@ def main(argv: list[str] | None = None) -> int:
             .round(4)
             .to_string(index=False)
         )
-    print(f"  runs -> {io.resolve('results/runs.jsonl')}")
+    print(f"  runs -> {io.resolve('results/benchmark/runs.jsonl')}")
     return 0
 
 

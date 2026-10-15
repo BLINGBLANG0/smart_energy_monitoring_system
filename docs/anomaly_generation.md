@@ -44,7 +44,7 @@ naive injection):
 | **naive** | one/few channels directly | corruption in transmission or storage | **break** |
 | **consistent** | the *root* quantity, then all dependents are recomputed | an upstream sensor fault | **hold** |
 
-![naive vs consistent](../results/figures/injection_residual_gallery.png)
+![naive vs consistent](../results/figures/injection/injection_residual_gallery.png)
 
 *Maximum absolute identity residual per interval (log scale) with the `1e-2`
 tolerance. Consistent edits (right column) stay below the tolerance; naive edits
@@ -134,7 +134,7 @@ Durations (`configs/injection.yaml` → `length.min` / `length.max`):
 `stuck_at` durations deliberately exceed the natural flat runs of ~8 h (finding
 **F9**) so flatness alone cannot separate them.
 
-![type gallery](../results/figures/injection_type_gallery.png)
+![type gallery](../results/figures/injection/injection_type_gallery.png)
 
 *One example per type × variant. Grey is the clean baseline, colour is the
 injected series; the shaded band is the event window.*

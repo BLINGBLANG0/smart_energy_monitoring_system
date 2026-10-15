@@ -11,6 +11,11 @@ Three tiers:
 * **2 Human approval** - ``f >= tau_review``, or any medium-risk action;
 * **3 Human-led** - low ``f``, non-converged, unseen type, any high-risk action,
   ``adversarial`` or ``unknown`` origin, or anything on the never-automate list.
+
+A converged **dismissal** (``no_action`` with origin ``unknown``: both agents judge
+the alert a false alarm) is not an unknown anomaly, so the ``unknown`` rule does not
+force it to tier 3; it goes to human approval (tier 2) when ``f >= tau_review`` and
+is never autonomous (tier 1 requires a ``data_quality`` origin).
 """
 
 from __future__ import annotations
@@ -58,16 +63,25 @@ def same_risk_class(a, b, policy) -> bool:
     return ra is not None and ra == rb
 
 
-def action_sort_key(action, policy) -> tuple[int, int, str]:
-    """Sort key: risk class, then reversibility (reversible first), then name."""
+def action_sort_key(action, policy) -> tuple[int, int, int, str]:
+    """Sort key: risk class, reversibility (reversible first), then intervention order.
+
+    The closed action set in ``configs/policy.yaml`` is listed from least to most
+    invasive, so within one risk class the earlier action is the smaller
+    intervention (``no_action`` before ``flag_data_suspect`` before a reread). The
+    name is only a last, deterministic tie-break for actions outside the policy.
+    """
     spec = action_spec(action, policy)
     risk = RISK_RANK.get(spec.risk, 2) if spec else 2
     reversible = 0 if (spec and spec.reversible) else 1
-    return (risk, reversible, _value(action) or "")
+    names = list(policy.actions)
+    value = _value(action) or ""
+    order = names.index(value) if value in names else len(names)
+    return (risk, reversible, order, value)
 
 
 def lower_risk_action(a, b, policy):
-    """The lower-risk of two actions (ties broken by reversibility, then name)."""
+    """The lower-risk of two actions (ties: reversible first, then the less invasive)."""
     return min((a, b), key=lambda action: action_sort_key(action, policy))
 
 
@@ -104,6 +118,7 @@ def classify_tier(
     risk = spec.risk if spec else "high"
     reversible = spec.reversible if spec else False
     never = set(policy.never_automate) | set(NEVER_AUTOMATE_DEFAULT)
+    dismissal = action_value == "no_action" and origin_value == "unknown"
 
     # Tier 3 (human-led) — get this out of the way first.
     if (
@@ -111,7 +126,8 @@ def classify_tier(
         or action_value in never
         or not converged
         or novelty
-        or origin_value in ("adversarial", "unknown")
+        or origin_value == "adversarial"
+        or (origin_value == "unknown" and not dismissal)
         or risk == "high"
         or f is None
         or f < tau_review
@@ -169,6 +185,29 @@ def choose_thresholds(cases: list[RoutingCase], policy, error_target: float | No
             tau_review = tau
             break
     return {"tau_auto": float(tau_auto), "tau_review": float(min(tau_review, tau_auto))}
+
+
+#: True-outcome label of a detector false alarm (an alert that overlaps no anomaly).
+NO_ANOMALY = "no_anomaly"
+
+
+def decision_correct(action, origin, true_origin: str, policy) -> bool:
+    """Is a proposed decision correct for the true outcome? (blueprint Section 12 target).
+
+    * false alarm (``true_origin == no_anomaly``): correct iff the action is acceptable
+      for ``no_anomaly`` (``no_action``); the origin is irrelevant;
+    * real anomaly: the origin must match **and** the action must be one of the
+      ``acceptable_actions`` for that origin (``configs/policy.yaml``). Without an
+      ``acceptable_actions`` table the check falls back to the origin alone.
+    """
+    action_value, origin_value = _value(action), _value(origin)
+    acceptable = getattr(policy, "acceptable_actions", None) or {}
+    if true_origin == NO_ANOMALY:
+        return action_value in acceptable.get(NO_ANOMALY, ["no_action"])
+    if origin_value != true_origin:
+        return False
+    allowed = acceptable.get(true_origin)
+    return True if allowed is None else action_value in allowed
 
 
 def route_all(cases: list[RoutingCase], policy, thresholds: dict) -> list[int]:

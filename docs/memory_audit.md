@@ -74,6 +74,16 @@ Two implementations behind one interface:
 A "seen before" match requires cosine similarity ≥ `tau_sim` (default 0.9,
 chosen on validation) plus matching `type`/`origin` and `status = verified`.
 
+**Time-causal, with a verification lag.** A precedent is retrievable only if its event
+ended before the query starts **and** its outcome had been confirmed by then. Ingested
+training history is confirmed at its `t_end`; a decision written back by the pipeline
+carries `verified_at = t_end + verification_lag_h` (default 72 h,
+`configs/store.yaml`), because in deployment an outcome is known only after a reread or
+a field check. Without the lag, a decision made at 10:00 could serve as a "verified"
+precedent at 10:30, which is the oracle feedback loop the memory must not have.
+`retrieval._is_causal` enforces both conditions; the Qdrant path stores `verified_at`
+in the payload and re-checks it client-side.
+
 ## 4. The append-only hash chain
 
 Each audit row stores `row_hash = SHA-256(prev_hash ‖ canonical_json(row))`, with
@@ -114,6 +124,7 @@ audit:
 retrieval:
   k: 5
   tau_sim: 0.9
+  verification_lag_h: 72
 ```
 
 `.env` (git-ignored; `.env.example` is committed):
@@ -183,8 +194,8 @@ store.audit.verify_chain()                  # -> {"valid": True, ...}
 `tests/test_retrieval.py` (9): cosine bounds, filter correctness, ranking, and a
 full **embedded-Qdrant** upsert/filter/`set_status` round-trip.
 
-Full suite: **92 tests pass** locally; the CI-mirror venv (no Qdrant/shap/torch)
-passes with 2 skips.
+`make test` runs the fast suite (real-data integration tests are marked `slow` and
+deselected); `make test-all` runs everything.
 
 ### 7.2 Live cloud Qdrant (`--qdrant --reset --ingest`)
 
@@ -230,7 +241,12 @@ still tiny for Qdrant.
   agent_2 | confidence | operator:<id>` and `detected | proposal | feedback |
   decision | approval | override | outcome`.
 * The Postgres path requires `docker compose up -d postgres` (or a managed DSN);
-  SQLite is the zero-setup default.
+  SQLite is the zero-setup default. `sql/schema.sql` revokes `UPDATE`, `DELETE` and
+  `TRUNCATE` from `PUBLIC` (TRUNCATE bypasses row triggers); grant the application role
+  `INSERT, SELECT` only.
+* The audit log is **persistent** across runs (that is its job); a pipeline report's
+  `audit_events` lists only the events of that run, while `audit` verifies the whole
+  chain.
 
 ## 9. Security
 

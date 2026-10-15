@@ -88,7 +88,12 @@ def _meta() -> pd.DataFrame:
 
 
 def test_choose_holdout_covers_one_of_each_category():
-    chosen = splits.choose_holdout(_meta(), _cfg())
+    cfg = _cfg()
+    # no explicit list in the config -> the deterministic category-based choice
+    automatic = cfg.model_copy(
+        update={"splits": cfg.splits.model_copy(update={"holdout_households": []})}
+    )
+    chosen = splits.choose_holdout(_meta(), automatic)
     assert chosen == ["A", "B", "C"]  # commercial, solar, EV; sorted
 
 
