@@ -156,8 +156,8 @@ The main evidence for `f` is the **risk–coverage curve** against the raw model
 
 ```bash
 # 1. Clone and install
-git clone https://github.com/emnagrajaa/EnergyMind.git
-cd EnergyMind
+git clone https://github.com/BLINGBLANG0/tsyp.git
+cd tsyp
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev,ml,deep,db,viz]"
 

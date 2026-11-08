@@ -56,7 +56,7 @@ all = [
 ]
 
 [project.urls]
-Repository = "https://github.com/emnagrajaa/EnergyMind"
+Repository = "https://github.com/BLINGBLANG0/tsyp"
 
 [tool.setuptools.packages.find]
 where = ["src"]
