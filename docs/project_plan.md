@@ -1,7 +1,7 @@
 # EnergyMind Tunisia — Phase 1 Execution Plan
 
 > Working execution plan derived from the Phase 1 Research Plan & Proposal Blueprint and `README.md`.
-> **Challenge:** TSYP14 · **Phase 1 deadline:** 15 Oct 2026 · **Today:** 10 Oct 2026.
+> **Challenge:** TSYP14.
 > **Team size:** 2–3 people · **Agents:** LLM-backed (primary), rule-based (fallback + ablation) · **Dataset:** supplied by the team in `data/raw/`.
 
 This file turns the blueprint (§15 "What to code, step by step") into an ordered, dependency-aware checklist with owners and definitions of done. It does **not** replace the blueprint — section references (§n) point back to it.
@@ -135,22 +135,22 @@ Legend: **Owner** = track in §8. **Dep** = prerequisites. **Done when** = accep
 
 ## 5. Critical path vs prototype
 
-- **Must ship (deadline):** M0–M3 + notebook 03 + `data_report.md` + `anomaly_generation.md` + preliminary M4 (≥ 3 detectors, 1 seed) + M6 schema/docker + M7/M8 demo on ~20 cases + CI.
+- **Must ship:** M0–M3 + notebook 03 + `data_report.md` + `anomaly_generation.md` + preliminary M4 (≥ 3 detectors, 1 seed) + M6 schema/docker + M7/M8 demo on ~20 cases + CI.
 - **Stretch:** USAD/TranAD/MOMENT rows, full 3-seed benchmark, NILM hold-out metrics, simulated-operator study at full prevalence.
 - **Design only:** Phase 2 FCL (`docs/fcl_design.md`).
 
 ---
 
-## 6. Suggested cadence (5 days to 15 Oct)
+## 6. Suggested cadence (six working days, relative order)
 
 | Day | Data (D) | Injection (I) | Modelling + Decision (M) | Paper |
 | --- | --- | --- | --- | --- |
-| **Fri 10** | Obtain dataset; M0 configs; Steps 1–2 + tests | Inspect schema; injector API + 3 types | pgvector schema + docker; agents interface | §§1–2, 4 |
-| **Sat 11** | Step 3 EDA + `data_report.md`; Step 4 splits | Remaining Phase-1 types + tests | Rule-based agents on mocked records | §5 from EDA |
-| **Sun 12** | Support features | Gallery notebook; prevalence runs | `features.py`; confidence + routing on mocks | §§6–7 |
-| **Mon 13** | NILM (Step 7) | `anomaly_generation.md` | Benchmark ≥4 models; LSTM-AE if time; SHAP | §8, figures |
-| **Tue 14** | Freeze data + checksums; freeze seeds | — | LLM agents on real records; demo notebook; simulated operators | Full draft, limitations |
-| **Wed 15** | README, CI, licence note | — | — | Proofread + submit |
+| **Day 1** | Obtain dataset; M0 configs; Steps 1–2 + tests | Inspect schema; injector API + 3 types | pgvector schema + docker; agents interface | §§1–2, 4 |
+| **Day 2** | Step 3 EDA + `data_report.md`; Step 4 splits | Remaining Phase-1 types + tests | Rule-based agents on mocked records | §5 from EDA |
+| **Day 3** | Support features | Gallery notebook; prevalence runs | `features.py`; confidence + routing on mocks | §§6–7 |
+| **Day 4** | NILM (Step 7) | `anomaly_generation.md` | Benchmark ≥4 models; LSTM-AE if time; SHAP | §8, figures |
+| **Day 5** | Freeze data + checksums; freeze seeds | — | LLM agents on real records; demo notebook; simulated operators | Full draft, limitations |
+| **Day 6** | README, CI, licence note | — | — | Proofread + submit |
 
 ---
 

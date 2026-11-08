@@ -1,6 +1,6 @@
 # EnergyMind Tunisia — A Trust Layer for Smart-Meter Data
 
-> **TSYP14 Technical Challenge · Phase 1 submission (deadline 15 Oct 2026)**
+> **TSYP14 Technical Challenge · Phase 1 submission**
 > Physics-consistent anomaly injection, two-agent deliberation and learned confidence for human–AI escalation, designed to extend to federated continual learning in Phase 2.
 
 Automated grid decisions consume smart-meter data that can be faulty, biased or falsified. Detecting an anomaly is not enough: the system must also say **how sure it is, why, and who should decide**. EnergyMind is a trust layer that sits between raw meter data and any automated action on it.
@@ -219,7 +219,7 @@ Phase 2 reframes shared learning as **federated continual learning (FCL)** using
 ## License and data
 
 - **Code:** MIT — see `LICENSE`.
-- **Data:** `Austin_TX_US_2020.csv` exceeds GitHub's per-file limit; its source and licence are documented in `DATA_LICENSE.md`. _Add the download source / Kaggle link here._ The repository commits only a SHA-256 manifest (`data/raw/MANIFEST.csv`) and, where the licence allows, a compact Parquet of measured columns.
+- **Data:** `Austin_TX_US_2020.csv` exceeds GitHub's per-file limit; its source and licence are documented in `DATA_LICENSE.md`. Download it from Kaggle: <https://www.kaggle.com/datasets/shreddedcat/tsyp-austin-realdata>. The repository commits only a SHA-256 manifest (`data/raw/MANIFEST.csv`) and, where the licence allows, a compact Parquet of measured columns.
 
 ## Team
 
