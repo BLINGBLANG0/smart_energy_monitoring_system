@@ -4,14 +4,19 @@ Reconstruction-based: trained to rebuild normal 24 h windows of
 ``P, Q, V, I`` and the four sub-meters; the per-window reconstruction error is the
 anomaly score. Reusable for Phase 2 federated continual learning (the same model
 family as the reference FL paper).
+
+``torch`` belongs to the optional ``deep`` extra, so it is imported on first use
+rather than at module import: a core install can still import this module (and
+``energymind.benchmark``), and only building a network needs torch.
 """
 
 from __future__ import annotations
 
+from functools import lru_cache
+from typing import Any
+
 import numpy as np
 import pandas as pd
-import torch
-from torch import nn
 
 from energymind import io
 from energymind.detect.base import to_score
@@ -31,18 +36,38 @@ CHANNELS = [
 ]
 
 
-class _LSTMAE(nn.Module):
-    def __init__(self, n_channels: int, hidden: int) -> None:
-        super().__init__()
-        self.encoder = nn.LSTM(n_channels, hidden, batch_first=True)
-        self.decoder = nn.LSTM(hidden, hidden, batch_first=True)
-        self.head = nn.Linear(hidden, n_channels)
+@lru_cache(maxsize=1)
+def _torch() -> tuple[Any, Any]:
+    """Return ``(torch, torch.nn)``, importing them on first use."""
+    try:
+        import torch
+        from torch import nn
+    except ModuleNotFoundError as exc:  # pragma: no cover - depends on the install
+        raise ModuleNotFoundError(
+            "the LSTM autoencoder needs the deep extra: pip install -e '.[deep]'"
+        ) from exc
+    return torch, nn
 
-    def forward(self, x):  # x: (batch, window, channels)
-        _, (h, _) = self.encoder(x)
-        h = h[-1].unsqueeze(1).repeat(1, x.size(1), 1)
-        out, _ = self.decoder(h)
-        return self.head(out)
+
+@lru_cache(maxsize=1)
+def _network_class() -> Any:
+    """Build the ``nn.Module`` once, after ``torch`` is known to be importable."""
+    _, nn = _torch()
+
+    class _LSTMAE(nn.Module):
+        def __init__(self, n_channels: int, hidden: int) -> None:
+            super().__init__()
+            self.encoder = nn.LSTM(n_channels, hidden, batch_first=True)
+            self.decoder = nn.LSTM(hidden, hidden, batch_first=True)
+            self.head = nn.Linear(hidden, n_channels)
+
+        def forward(self, x):  # x: (batch, window, channels)
+            _, (h, _) = self.encoder(x)
+            h = h[-1].unsqueeze(1).repeat(1, x.size(1), 1)
+            out, _ = self.decoder(h)
+            return self.head(out)
+
+    return _LSTMAE
 
 
 def _windows(values: np.ndarray, window: int, stride: int) -> np.ndarray:
@@ -82,7 +107,7 @@ class LSTMAutoencoder:
         self.random_state = random_state
         self.mean_: np.ndarray | None = None
         self.std_: np.ndarray | None = None
-        self.model: _LSTMAE | None = None
+        self.model: Any | None = None
 
     # -- scaling -------------------------------------------------------------
     def _scale(self, values: np.ndarray) -> np.ndarray:
@@ -94,6 +119,7 @@ class LSTMAutoencoder:
 
     # -- fit -----------------------------------------------------------------
     def fit(self, frame: pd.DataFrame) -> LSTMAutoencoder:
+        torch, nn = _torch()
         torch.manual_seed(self.random_state)
         np.random.seed(self.random_state)
         stack = frame[self.channels].astype(float).to_numpy()
@@ -112,7 +138,7 @@ class LSTMAutoencoder:
             pick = rng.choice(len(windows), size=self.max_windows, replace=False)
             windows = windows[pick]
 
-        model = _LSTMAE(len(self.channels), self.hidden)
+        model = _network_class()(len(self.channels), self.hidden)
         opt = torch.optim.Adam(model.parameters(), lr=self.lr)
         loss_fn = nn.MSELoss()
         tensor = torch.from_numpy(windows)
@@ -132,25 +158,28 @@ class LSTMAutoencoder:
         return self
 
     # -- score ---------------------------------------------------------------
-    @torch.no_grad()
     def score(self, frame: pd.DataFrame) -> pd.Series:
+        torch, _ = _torch()
         if self.model is None:
             raise RuntimeError("LSTMAutoencoder.fit must be called first")
         scores = pd.Series(np.nan, index=frame.index)
-        for household in frame[HOUSEHOLD_COL].unique():
-            rows = frame.index[frame[HOUSEHOLD_COL] == household]
-            values = np.nan_to_num(self._scale(self._household_array(frame, household)), nan=0.0)
-            windows = _windows(values, self.window, self.stride)
-            if len(windows) == 0:
-                continue
-            errors = np.empty(len(windows), dtype=float)
-            tensor = torch.from_numpy(windows)
-            for start in range(0, len(tensor), self.batch):
-                batch = tensor[start : start + self.batch]
-                recon = self.model(batch)
-                err = ((recon - batch) ** 2).mean(dim=(1, 2)).numpy()
-                errors[start : start + len(batch)] = err
-            # assign each window's error to its last (causal) interval
-            end_positions = self.window - 1 + self.stride * np.arange(len(windows))
-            scores.loc[rows[end_positions]] = errors
+        with torch.no_grad():
+            for household in frame[HOUSEHOLD_COL].unique():
+                rows = frame.index[frame[HOUSEHOLD_COL] == household]
+                values = np.nan_to_num(
+                    self._scale(self._household_array(frame, household)), nan=0.0
+                )
+                windows = _windows(values, self.window, self.stride)
+                if len(windows) == 0:
+                    continue
+                errors = np.empty(len(windows), dtype=float)
+                tensor = torch.from_numpy(windows)
+                for start in range(0, len(tensor), self.batch):
+                    batch = tensor[start : start + self.batch]
+                    recon = self.model(batch)
+                    err = ((recon - batch) ** 2).mean(dim=(1, 2)).numpy()
+                    errors[start : start + len(batch)] = err
+                # assign each window's error to its last (causal) interval
+                end_positions = self.window - 1 + self.stride * np.arange(len(windows))
+                scores.loc[rows[end_positions]] = errors
         return to_score(scores.to_numpy(), frame.index)
